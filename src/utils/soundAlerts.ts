@@ -27,46 +27,50 @@ class SoundAlertService {
   }
 
   /**
-   * Play a single pleasant beep / chime sound
+   * Play a single soft, pleasant chime note with smooth fade-in and fade-out
    */
-  public playBeep(freq = 880, type: OscillatorType = 'sine', duration = 0.25, volume = 0.3) {
+  public playBeep(freq = 659.25, type: OscillatorType = 'sine', duration = 0.45, volume = 0.15) {
     const ctx = this.getAudioContext();
     if (!ctx) return;
 
     try {
+      const now = ctx.currentTime;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
 
-      osc.type = type;
-      osc.frequency.setValueAtTime(freq, ctx.currentTime);
+      osc.type = type === 'sawtooth' || type === 'square' ? 'sine' : type;
+      osc.frequency.setValueAtTime(freq, now);
 
-      gain.gain.setValueAtTime(volume, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + duration);
+      const safeVol = Math.min(Math.max(volume, 0.01), 0.25);
+      const attack = Math.min(0.06, duration * 0.25);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(safeVol, now + attack);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
 
       osc.connect(gain);
       gain.connect(ctx.destination);
 
-      osc.start();
-      osc.stop(ctx.currentTime + duration);
+      osc.start(now);
+      osc.stop(now + duration + 0.02);
     } catch (err) {
       console.warn('Failed to play beep:', err);
     }
   }
 
   /**
-   * Play a multi-tone pleasant chime
+   * Play a gentle, slow multi-tone chime
    */
   public playChime() {
     const notes = [523.25, 659.25, 783.99, 1046.5]; // C5, E5, G5, C6
     notes.forEach((freq, index) => {
       setTimeout(() => {
-        this.playBeep(freq, 'sine', 0.4, 0.25);
-      }, index * 120);
+        this.playBeep(freq, 'sine', 0.65, 0.14);
+      }, index * 220);
     });
   }
 
   /**
-   * Start a continuous alarm loop (rings until stopAlarm is called)
+   * Start a gentle, slow continuous chime loop (rings until stopAlarm is called)
    */
   public startContinuousAlarm(pattern: 'timer' | 'checkin' | 'lunch' = 'timer') {
     if (this.isAlarmPlaying) return;
@@ -75,40 +79,32 @@ class SoundAlertService {
     const ring = () => {
       if (!this.isAlarmPlaying) return;
       if (pattern === 'timer') {
-        // High attention dual-beep pattern
-        this.playBeep(880, 'triangle', 0.15, 0.35);
+        // Gentle slow 2-note chime (D5 -> A5)
+        this.playBeep(587.33, 'sine', 0.55, 0.15);
         setTimeout(() => {
-          if (this.isAlarmPlaying) this.playBeep(1174.66, 'triangle', 0.2, 0.35);
-        }, 180);
-      } else if (pattern === 'lunch') {
-        // Distinct warm dining / lunch gong chime melody (C5 -> E5 -> G5 -> C6 -> A5)
-        this.playBeep(523.25, 'sine', 0.3, 0.35);
-        setTimeout(() => {
-          if (this.isAlarmPlaying) this.playBeep(659.25, 'sine', 0.3, 0.35);
-        }, 140);
-        setTimeout(() => {
-          if (this.isAlarmPlaying) this.playBeep(783.99, 'sine', 0.3, 0.35);
+          if (this.isAlarmPlaying) this.playBeep(880, 'sine', 0.75, 0.15);
         }, 280);
-        setTimeout(() => {
-          if (this.isAlarmPlaying) this.playBeep(1046.5, 'sine', 0.45, 0.35);
-        }, 420);
-        setTimeout(() => {
-          if (this.isAlarmPlaying) this.playBeep(880.0, 'sine', 0.5, 0.3);
-        }, 580);
+      } else if (pattern === 'lunch') {
+        // Soft, slow warm lunch chime (C5 -> E5 -> G5 -> C6)
+        const notes = [523.25, 659.25, 783.99, 1046.5];
+        notes.forEach((freq, i) => {
+          setTimeout(() => {
+            if (this.isAlarmPlaying) this.playBeep(freq, 'sine', 0.7, 0.14);
+          }, i * 260);
+        });
       } else {
-        // Periodic check-in 3-tone chime
-        this.playBeep(659.25, 'sine', 0.2, 0.3);
-        setTimeout(() => {
-          if (this.isAlarmPlaying) this.playBeep(830.61, 'sine', 0.2, 0.3);
-        }, 150);
-        setTimeout(() => {
-          if (this.isAlarmPlaying) this.playBeep(987.77, 'sine', 0.3, 0.3);
-        }, 300);
+        // Gentle 3-tone check-in chime (C5 -> E5 -> G5)
+        const notes = [523.25, 659.25, 783.99];
+        notes.forEach((freq, i) => {
+          setTimeout(() => {
+            if (this.isAlarmPlaying) this.playBeep(freq, 'sine', 0.6, 0.14);
+          }, i * 240);
+        });
       }
     };
 
     ring();
-    this.alarmInterval = setInterval(ring, pattern === 'timer' ? 1200 : (pattern === 'lunch' ? 2500 : 2000));
+    this.alarmInterval = setInterval(ring, pattern === 'timer' ? 2800 : pattern === 'lunch' ? 3500 : 3200);
   }
 
   /**
@@ -123,73 +119,77 @@ class SoundAlertService {
   }
 
   /**
-   * Play a distinct studio siren sound (oscillating sweeping tone)
+   * Play a gentle, slow 3-note studio chime (replaces the old siren)
    * Used for break start/end and shift end alerts.
    */
-  public playSiren(duration = 2.4, volume = 0.45) {
+  public playSiren(duration = 2.4, volume = 0.16) {
     const ctx = this.getAudioContext();
     if (!ctx) return;
 
     try {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-
-      osc.type = 'sawtooth';
       const now = ctx.currentTime;
+      const safeVol = Math.min(Math.max(volume, 0.05), 0.22);
+      const notes = [523.25, 659.25, 783.99]; // C5 -> E5 -> G5
+      const step = Math.max(0.28, Math.min(0.45, duration / 5));
 
-      // 2 smooth wailing siren cycles: 550Hz -> 920Hz -> 550Hz -> 920Hz -> 550Hz
-      osc.frequency.setValueAtTime(550, now);
-      osc.frequency.linearRampToValueAtTime(920, now + 0.6);
-      osc.frequency.linearRampToValueAtTime(550, now + 1.2);
-      osc.frequency.linearRampToValueAtTime(920, now + 1.8);
-      osc.frequency.linearRampToValueAtTime(550, now + duration);
+      notes.forEach((freq, i) => {
+        const start = now + i * step;
+        const noteDur = i === notes.length - 1 ? 1.1 : 0.75;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
 
-      // Smooth attack and decay envelope
-      gain.gain.setValueAtTime(0.01, now);
-      gain.gain.linearRampToValueAtTime(volume, now + 0.15);
-      gain.gain.setValueAtTime(volume, now + duration - 0.25);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, start);
 
-      osc.connect(gain);
-      gain.connect(ctx.destination);
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.linearRampToValueAtTime(safeVol, start + 0.08);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + noteDur);
 
-      osc.start(now);
-      osc.stop(now + duration);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+
+        osc.start(start);
+        osc.stop(start + noteDur + 0.02);
+      });
     } catch (err) {
-      console.warn('Failed to play siren:', err);
+      console.warn('Failed to play gentle alert:', err);
     }
   }
 
   /**
-   * Play a crisp, pleasant notification sound (2-tone chime ping)
+   * Play a soft, minimal 2-tone notification chime
    */
-  public playNotificationSound(volume = 0.35) {
+  public playNotificationSound(volume = 0.15) {
     const ctx = this.getAudioContext();
     if (!ctx) return;
 
     try {
       const now = ctx.currentTime;
-      const osc1 = ctx.createOscillator();
-      const gain1 = ctx.createGain();
-      osc1.type = 'sine';
-      osc1.frequency.setValueAtTime(880, now); // A5
-      gain1.gain.setValueAtTime(volume, now);
-      gain1.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
-      osc1.connect(gain1);
-      gain1.connect(ctx.destination);
-      osc1.start(now);
-      osc1.stop(now + 0.25);
+      const safeVol = Math.min(Math.max(volume, 0.05), 0.2);
 
-      const osc2 = ctx.createOscillator();
-      const gain2 = ctx.createGain();
-      osc2.type = 'sine';
-      osc2.frequency.setValueAtTime(1318.51, now + 0.08); // E6
-      gain2.gain.setValueAtTime(volume * 0.9, now + 0.08);
-      gain2.gain.exponentialRampToValueAtTime(0.0001, now + 0.42);
-      osc2.connect(gain2);
-      gain2.connect(ctx.destination);
-      osc2.start(now + 0.08);
-      osc2.stop(now + 0.42);
+      const notes = [
+        { freq: 659.25, delay: 0, dur: 0.45, vol: safeVol }, // E5
+        { freq: 987.77, delay: 0.16, dur: 0.65, vol: safeVol * 0.85 }, // B5
+      ];
+
+      notes.forEach(({ freq, delay, dur, vol }) => {
+        const start = now + delay;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, start);
+
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.linearRampToValueAtTime(vol, start + 0.04);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+
+        osc.start(start);
+        osc.stop(start + dur + 0.02);
+      });
     } catch (err) {
       console.warn('Failed to play notification sound:', err);
     }
