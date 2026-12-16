@@ -426,10 +426,10 @@ export const TasksPage: React.FC<TasksPageProps> = ({
         title="Delete Task"
         message={`Are you sure you want to delete "${deletingTask?.title}"? This action cannot be undone.`}
         confirmLabel="Delete"
-        isDestructive
+        isDangerous
         isLoading={isDeleting}
         onConfirm={handleDeleteTask}
-        onCancel={() => setDeletingTask(null)}
+        onClose={() => setDeletingTask(null)}
       />
 
       {/* Task Overdue Delay Explanation Modal */}

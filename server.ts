@@ -176,6 +176,7 @@ async function startServer() {
   app.get('/firebase-messaging-sw.js', (_req, res) => {
     res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
     res.setHeader('Service-Worker-Allowed', '/');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     const swPath = path.join(process.cwd(), 'public', 'firebase-messaging-sw.js');
     res.sendFile(swPath);
   });
@@ -265,10 +266,18 @@ async function startServer() {
       }));
     }
 
-    // 3. Serve root index.html
+    const sendIndexHtml = (res: express.Response, filePath: string) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+      res.setHeader('Surrogate-Control', 'no-store');
+      return res.sendFile(filePath);
+    };
+
+    // 3. Serve root index.html (never cached so clients always get latest build)
     app.get('/', (_req, res) => {
       if (primaryIndexHtml && fs.existsSync(primaryIndexHtml)) {
-        return res.sendFile(primaryIndexHtml);
+        return sendIndexHtml(res, primaryIndexHtml);
       }
       res.json({
         name: 'White Ink Design Studio Portal API',
@@ -296,7 +305,7 @@ async function startServer() {
 
       // Serve index.html for client-side routing paths (e.g. /login, /dashboard, /projects)
       if (primaryIndexHtml && fs.existsSync(primaryIndexHtml)) {
-        return res.sendFile(primaryIndexHtml);
+        return sendIndexHtml(res, primaryIndexHtml);
       }
 
       next();
