@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Modal } from '../common/Modal';
 import { Task, Project, User, TaskStatus, TaskPriority, RevisionRequest } from '../../types';
 import { useAuth } from '../../context/AuthContext';
@@ -73,6 +73,9 @@ export const TaskModal: React.FC<TaskModalProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   const initialProject = defaultProjectId || projects[0]?.id || '';
+  const draftStorageKey = `wi_task_create_drafts_${user?.id || 'anon'}`;
+  const wasOpenRef = useRef(false);
+  const initializedTaskIdRef = useRef<string | null>(null);
 
   // Filter eligible users according to role hierarchy:
   // 1. Clients cannot be assigned internal tasks
@@ -101,45 +104,122 @@ export const TaskModal: React.FC<TaskModalProps> = ({
     allocatedMinutes: 60,
   });
 
+  // Initialize form ONLY when the modal opens or when switching to a different task.
+  // Never wipe user input when background polling/focus updates `projects` or `users`.
   useEffect(() => {
-    if (task) {
-      setTitle(task.title || '');
-      setDescription(task.description || '');
-      setProjectId(task.projectId || '');
-      setAssignedToId(task.assignedToId || '');
-      setStatus(task.status || 'TODO');
-      setPriority(task.priority || 'MEDIUM');
-      setDueDate(task.dueDate ? task.dueDate.split('T')[0] : '');
-      setAllocatedMinutes(task.allocatedMinutes ? task.allocatedMinutes : 60);
-    } else {
-      const defProj = defaultProjectId || projects[0]?.id || '';
-      const defAssignee = initialAssignee;
+    const justOpened = isOpen && !wasOpenRef.current;
+    const taskChanged = (task?.id || null) !== initializedTaskIdRef.current;
 
-      setTitle('');
-      setDescription('');
-      setProjectId(defProj);
-      setAssignedToId(defAssignee);
-      setStatus(defaultStatus || 'TODO');
-      setPriority('MEDIUM');
-      setDueDate('');
-      setAllocatedMinutes(60);
-
-      setTaskDrafts([
-        {
-          id: `draft_1`,
-          title: '',
-          description: '',
-          projectId: defProj,
-          assignedToId: defAssignee,
-          status: defaultStatus || 'TODO',
-          priority: 'MEDIUM',
-          dueDate: '',
-          allocatedMinutes: 60,
-        },
-      ]);
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      initializedTaskIdRef.current = null;
+      return;
     }
-    setError(null);
-  }, [task, projects, users, defaultProjectId, defaultStatus, isOpen]);
+
+    if (justOpened || taskChanged) {
+      wasOpenRef.current = true;
+      initializedTaskIdRef.current = task?.id || null;
+
+      if (task) {
+        setTitle(task.title || '');
+        setDescription(task.description || '');
+        setProjectId(task.projectId || '');
+        setAssignedToId(task.assignedToId || '');
+        setStatus(task.status || 'TODO');
+        setPriority(task.priority || 'MEDIUM');
+        setDueDate(task.dueDate ? task.dueDate.split('T')[0] : '');
+        setAllocatedMinutes(task.allocatedMinutes ? task.allocatedMinutes : 60);
+      } else {
+        const defProj = defaultProjectId || projects[0]?.id || '';
+        const defAssignee = initialAssignee;
+
+        setTitle('');
+        setDescription('');
+        setProjectId(defProj);
+        setAssignedToId(defAssignee);
+        setStatus(defaultStatus || 'TODO');
+        setPriority('MEDIUM');
+        setDueDate('');
+        setAllocatedMinutes(60);
+
+        // Restore saved create drafts from sessionStorage if available
+        let restoredDrafts: TaskDraft[] | null = null;
+        try {
+          const raw = sessionStorage.getItem(draftStorageKey);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              restoredDrafts = parsed.map((d: any, idx: number) => ({
+                id: d.id || `draft_${idx + 1}`,
+                title: typeof d.title === 'string' ? d.title : '',
+                description: typeof d.description === 'string' ? d.description : '',
+                projectId: d.projectId || defProj,
+                assignedToId: d.assignedToId || defAssignee,
+                status: d.status || defaultStatus || 'TODO',
+                priority: d.priority || 'MEDIUM',
+                dueDate: typeof d.dueDate === 'string' ? d.dueDate : '',
+                allocatedMinutes:
+                  d.allocatedMinutes === '' || typeof d.allocatedMinutes === 'number'
+                    ? d.allocatedMinutes
+                    : 60,
+              }));
+            }
+          }
+        } catch {
+          // Ignore storage read errors
+        }
+
+        setTaskDrafts(
+          restoredDrafts || [
+            {
+              id: `draft_1`,
+              title: '',
+              description: '',
+              projectId: defProj,
+              assignedToId: defAssignee,
+              status: defaultStatus || 'TODO',
+              priority: 'MEDIUM',
+              dueDate: '',
+              allocatedMinutes: 60,
+            },
+          ]
+        );
+      }
+      setError(null);
+    }
+  }, [isOpen, task?.id]);
+
+  // If projects or users load asynchronously after the modal opened, fill only empty defaults
+  useEffect(() => {
+    if (!isOpen || isEditing) return;
+    const defProj = defaultProjectId || projects[0]?.id || '';
+    const defAssignee = initialAssignee;
+    if (!defProj && !defAssignee) return;
+
+    setTaskDrafts((prev) => {
+      let changed = false;
+      const next = prev.map((d) => {
+        const nextProj = d.projectId || defProj;
+        const nextAssignee = d.assignedToId || defAssignee;
+        if (nextProj !== d.projectId || nextAssignee !== d.assignedToId) {
+          changed = true;
+          return { ...d, projectId: nextProj, assignedToId: nextAssignee };
+        }
+        return d;
+      });
+      return changed ? next : prev;
+    });
+  }, [isOpen, isEditing, projects, users, defaultProjectId, initialAssignee]);
+
+  // Persist create-mode drafts in sessionStorage so tab switches or reloads never lose half-filled data
+  useEffect(() => {
+    if (!isOpen || isEditing || taskDrafts.length === 0) return;
+    try {
+      sessionStorage.setItem(draftStorageKey, JSON.stringify(taskDrafts));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [taskDrafts, isOpen, isEditing, draftStorageKey]);
 
   // Multiple tasks helpers
   const handleAddTaskDraft = () => {
@@ -294,6 +374,11 @@ export const TaskModal: React.FC<TaskModalProps> = ({
       });
 
       await api.createTasks(payloads);
+      try {
+        sessionStorage.removeItem(draftStorageKey);
+      } catch {
+        // Ignore storage errors
+      }
       onSuccess();
       onClose();
     } catch (err: any) {

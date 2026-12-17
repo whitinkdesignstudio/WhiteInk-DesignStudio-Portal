@@ -93,7 +93,11 @@ export const KanbanPage: React.FC = () => {
 
   const handleStatusUpdate = async (taskId: string, newStatus: TaskStatus) => {
     const currentTask = tasks.find((t) => t.id === taskId);
-    if (currentTask && currentTask.status === 'IN_PROGRESS' && newStatus === 'REVIEW') {
+    if (
+      currentTask &&
+      (currentTask.status === 'TODO' || currentTask.status === 'IN_PROGRESS') &&
+      newStatus === 'REVIEW'
+    ) {
       setSubmitTask(currentTask);
       return;
     }

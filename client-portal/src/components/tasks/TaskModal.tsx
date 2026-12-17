@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Modal } from '../common/Modal';
 import { Task, Project, User, TaskPriority } from '../../types';
 import { api } from '../../services/api';
@@ -32,23 +32,66 @@ export const TaskModal: React.FC<TaskModalProps> = ({
   const [dueDate, setDueDate] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const draftStorageKey = 'wi_client_task_create_draft';
+  const wasOpenRef = useRef(false);
+  const initializedTaskIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (task) {
-      setTitle(task.title || '');
-      setDescription(task.description || '');
-      setProjectId(task.projectId || '');
-      setPriority(task.priority || 'MEDIUM');
-      setDueDate(task.dueDate ? task.dueDate.split('T')[0] : '');
-    } else {
-      setTitle('');
-      setDescription('');
-      setProjectId(defaultProjectId || projects[0]?.id || '');
-      setPriority('MEDIUM');
-      setDueDate('');
+    const justOpened = isOpen && !wasOpenRef.current;
+    const taskChanged = (task?.id || null) !== initializedTaskIdRef.current;
+
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      initializedTaskIdRef.current = null;
+      return;
     }
-    setError(null);
-  }, [task, projects, defaultProjectId, isOpen]);
+
+    if (justOpened || taskChanged) {
+      wasOpenRef.current = true;
+      initializedTaskIdRef.current = task?.id || null;
+
+      if (task) {
+        setTitle(task.title || '');
+        setDescription(task.description || '');
+        setProjectId(task.projectId || '');
+        setPriority(task.priority || 'MEDIUM');
+        setDueDate(task.dueDate ? task.dueDate.split('T')[0] : '');
+      } else {
+        const defProj = defaultProjectId || projects[0]?.id || '';
+        let restored: any = null;
+        try {
+          const raw = sessionStorage.getItem(draftStorageKey);
+          if (raw) restored = JSON.parse(raw);
+        } catch {
+          // Ignore storage errors
+        }
+        setTitle(restored?.title || '');
+        setDescription(restored?.description || '');
+        setProjectId(restored?.projectId || defProj);
+        setPriority(restored?.priority || 'MEDIUM');
+        setDueDate(restored?.dueDate || '');
+      }
+      setError(null);
+    }
+  }, [isOpen, task?.id]);
+
+  useEffect(() => {
+    if (!isOpen || isEditing || projectId) return;
+    const defProj = defaultProjectId || projects[0]?.id || '';
+    if (defProj) setProjectId(defProj);
+  }, [isOpen, isEditing, projectId, projects, defaultProjectId]);
+
+  useEffect(() => {
+    if (!isOpen || isEditing) return;
+    try {
+      sessionStorage.setItem(
+        draftStorageKey,
+        JSON.stringify({ title, description, projectId, priority, dueDate })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [isOpen, isEditing, title, description, projectId, priority, dueDate]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -86,6 +129,11 @@ export const TaskModal: React.FC<TaskModalProps> = ({
           priority,
           dueDate: dueDate ? new Date(dueDate).toISOString() : undefined,
         });
+        try {
+          sessionStorage.removeItem(draftStorageKey);
+        } catch {
+          // Ignore storage errors
+        }
       }
 
       onSuccess();

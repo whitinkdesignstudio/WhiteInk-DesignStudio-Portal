@@ -39,6 +39,66 @@ const excelUpload = multer({
 
 export const tasksRouter = Router();
 
+function normalizeTaskTitle(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function getBigrams(str: string): string[] {
+  const s = str.replace(/\s+/g, '');
+  if (s.length < 2) return [s];
+  const bigrams: string[] = [];
+  for (let i = 0; i < s.length - 1; i++) {
+    bigrams.push(s.slice(i, i + 2));
+  }
+  return bigrams;
+}
+
+function areTaskTitlesSimilar(titleA: string, titleB: string): boolean {
+  const normA = normalizeTaskTitle(titleA);
+  const normB = normalizeTaskTitle(titleB);
+  if (!normA || !normB) return false;
+  if (normA === normB) return true;
+
+  // Bigram Dice coefficient for catching plurals, minor typos, or slight wording variations
+  if (normA.length >= 6 && normB.length >= 6) {
+    const bigramsA = getBigrams(normA);
+    const bigramsB = getBigrams(normB);
+    const counts = new Map<string, number>();
+    for (const bg of bigramsA) {
+      counts.set(bg, (counts.get(bg) || 0) + 1);
+    }
+    let intersection = 0;
+    for (const bg of bigramsB) {
+      const c = counts.get(bg) || 0;
+      if (c > 0) {
+        intersection++;
+        counts.set(bg, c - 1);
+      }
+    }
+    const dice = (2 * intersection) / (bigramsA.length + bigramsB.length);
+    if (dice >= 0.86) return true;
+  }
+
+  return false;
+}
+
+function findDuplicateProjectTask(
+  title: string,
+  projectId: string,
+  existingTasks: ReturnType<typeof db.getTasks>
+) {
+  return existingTasks.find(
+    (t) =>
+      t.projectId === projectId &&
+      t.status !== 'COMPLETED' &&
+      areTaskTitlesSimilar(t.title, title)
+  );
+}
+
 // GET /api/tasks/import-template — Download standardized Excel template for task bulk import
 tasksRouter.get('/import-template', requireAuth, (req: AuthenticatedRequest, res: Response) => {
   const currentUser = req.user!;
@@ -453,7 +513,11 @@ tasksRouter.get('/', requireAuth, (req: AuthenticatedRequest, res: Response) => 
   }
 
   if (status && typeof status === 'string' && status !== 'ALL') {
-    allTasks = allTasks.filter((t) => t.status === status);
+    if (status === 'ACTIVE') {
+      allTasks = allTasks.filter((t) => t.status === 'TODO' || t.status === 'IN_PROGRESS');
+    } else {
+      allTasks = allTasks.filter((t) => t.status === status);
+    }
   }
 
   if (priority && typeof priority === 'string' && priority !== 'ALL') {
@@ -573,6 +637,7 @@ tasksRouter.post('/', requireAuth, (req: AuthenticatedRequest, res: Response) =>
       : null;
 
     if (taskList && taskList.length > 0) {
+      const existingTasks = db.getTasks();
       // Validate all items
       for (let i = 0; i < taskList.length; i++) {
         const item = taskList[i];
@@ -580,6 +645,20 @@ tasksRouter.post('/', requireAuth, (req: AuthenticatedRequest, res: Response) =>
           return res.status(400).json({
             message: `Task #${i + 1}: Title and Project are required.`,
           });
+        }
+        const duplicateInDb = findDuplicateProjectTask(String(item.title), item.projectId, existingTasks);
+        if (duplicateInDb) {
+          return res.status(409).json({
+            message: `Task #${i + 1}: A similar task ("${duplicateInDb.title}") already exists in this project. Please avoid creating duplicate tasks.`,
+          });
+        }
+        for (let j = 0; j < i; j++) {
+          const prev = taskList[j];
+          if (prev.projectId === item.projectId && areTaskTitlesSimilar(String(prev.title), String(item.title))) {
+            return res.status(409).json({
+              message: `Task #${i + 1}: Duplicate or similar task title to Task #${j + 1} ("${prev.title}") in the same project.`,
+            });
+          }
         }
         const proj = db.getProjectById(item.projectId);
         if (!proj) {
@@ -689,6 +768,13 @@ tasksRouter.post('/', requireAuth, (req: AuthenticatedRequest, res: Response) =>
     const project = db.getProjectById(projectId);
     if (!project) {
       return res.status(400).json({ message: 'Referenced project does not exist.' });
+    }
+
+    const duplicateTask = findDuplicateProjectTask(title, projectId, db.getTasks());
+    if (duplicateTask) {
+      return res.status(409).json({
+        message: `A similar task ("${duplicateTask.title}") already exists in this project. Please avoid creating duplicate tasks.`,
+      });
     }
 
     if (isClient) {

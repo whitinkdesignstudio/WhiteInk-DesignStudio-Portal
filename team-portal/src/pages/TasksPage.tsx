@@ -28,6 +28,7 @@ import {
   Timer,
   Play,
   AlertTriangle,
+  X,
 } from 'lucide-react';
 
 interface TasksPageProps {
@@ -46,9 +47,10 @@ export const TasksPage: React.FC<TasksPageProps> = ({
   const [isLoading, setIsLoading] = useState(true);
 
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('ACTIVE');
   const [priorityFilter, setPriorityFilter] = useState('ALL');
   const [projectFilter, setProjectFilter] = useState('ALL');
+  const [dateFilter, setDateFilter] = useState('');
 
   const [isModalOpen, setIsModalOpen] = useState(openCreateModalDirectly);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
@@ -95,7 +97,21 @@ export const TasksPage: React.FC<TasksPageProps> = ({
       loadData();
     };
     window.addEventListener('portal:data-updated', handleDataUpdated);
-    return () => {
+    const toLocalDateKey = (isoStr?: string | null): string => {
+    if (!isoStr) return '';
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return '';
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  const displayedTasks = dateFilter
+    ? tasks.filter((t) => toLocalDateKey(t.dueDate) === dateFilter)
+    : tasks;
+
+  return () => {
       window.removeEventListener('portal:data-updated', handleDataUpdated);
     };
   }, [loadData]);
@@ -122,6 +138,20 @@ export const TasksPage: React.FC<TasksPageProps> = ({
       setIsDeleting(false);
     }
   };
+
+  const toLocalDateKey = (isoStr?: string | null): string => {
+    if (!isoStr) return '';
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return '';
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  const displayedTasks = dateFilter
+    ? tasks.filter((t) => toLocalDateKey(t.dueDate) === dateFilter)
+    : tasks;
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12 animate-gold-fade-in">
@@ -189,12 +219,34 @@ export const TasksPage: React.FC<TasksPageProps> = ({
             onChange={(e) => setStatusFilter(e.target.value)}
             className="px-3.5 py-2 text-xs font-semibold bg-white border border-[#DFD5C6] rounded-xl text-[#1C1917] focus:outline-none focus:ring-1 focus:ring-[#BA954F] cursor-pointer shadow-2xs"
           >
-            <option value="ALL">Status</option>
+            <option value="ACTIVE">Active (To Do &amp; In Progress)</option>
             <option value="TODO">To Do</option>
             <option value="IN_PROGRESS">In Progress</option>
-            <option value="REVIEW">Review</option>
+            <option value="REVIEW">In Review</option>
             <option value="COMPLETED">Completed</option>
+            <option value="ALL">All Tasks (Incl. Completed)</option>
           </select>
+
+          <div className="relative flex items-center">
+            <Calendar className="absolute left-3 h-3.5 w-3.5 text-[#BA954F] pointer-events-none" />
+            <input
+              type="date"
+              value={dateFilter}
+              onChange={(e) => setDateFilter(e.target.value)}
+              title="Filter tasks by due date"
+              className="pl-8 pr-3 py-2 text-xs font-semibold bg-white border border-[#DFD5C6] rounded-xl text-[#1C1917] focus:outline-none focus:ring-1 focus:ring-[#BA954F] cursor-pointer shadow-2xs"
+            />
+            {dateFilter && (
+              <button
+                type="button"
+                onClick={() => setDateFilter('')}
+                title="Clear date filter"
+                className="ml-1 p-1.5 text-[#78716C] hover:text-[#1C1917] hover:bg-[#FAF7F2] rounded-lg transition-colors cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
 
           {!isClient && (
             <select
@@ -215,7 +267,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
       {/* Task List */}
       {isLoading ? (
         <LoadingSpinner message="Loading task deliverables..." />
-      ) : tasks.length === 0 ? (
+      ) : displayedTasks.length === 0 ? (
         <EmptyState
           title="No tasks found"
           description="There are no tasks matching your filters. Create a new task to assign work."
@@ -223,7 +275,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
         />
       ) : (
         <div className="bg-white rounded-2xl border border-[#EDE7DD] shadow-xs divide-y divide-[#F5EFE6] overflow-hidden">
-          {tasks.map((task) => (
+          {displayedTasks.map((task) => (
             <div
               key={task.id}
               className="p-4 sm:p-5 hover:bg-[#FAF7F2] transition-colors flex flex-col lg:flex-row lg:items-center justify-between gap-4 cursor-pointer group"
