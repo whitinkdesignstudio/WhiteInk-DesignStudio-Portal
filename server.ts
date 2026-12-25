@@ -341,6 +341,11 @@ async function startServer() {
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`[White Ink Backend API] Server running on http://0.0.0.0:${PORT}`);
     console.log(`[White Ink Backend API] Configured CORS allowed origins: ${allowedOrigins.join(', ')}`);
+
+    // Auto-end lunch breaks that have exceeded 30 minutes
+    setInterval(() => {
+      db.autoCloseExpiredLunchBreaks();
+    }, 60 * 1000);
   });
 }
 

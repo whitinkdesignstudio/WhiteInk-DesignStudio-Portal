@@ -116,6 +116,21 @@ export const DashboardAttendanceCard: React.FC<DashboardAttendanceCardProps> = (
   const isClockedOut = !!attendance?.clockOut;
   const activeBreak = attendance?.breaks?.find((b: Break) => !b.endTime) || null;
   const isOnBreak = !!activeBreak;
+
+  // Auto-refresh attendance when a 30-minute lunch break expires
+  useEffect(() => {
+    if (!activeBreak || activeBreak.breakType !== 'LUNCH' || !activeBreak.startTime) return;
+    const elapsedMs = Date.now() - new Date(activeBreak.startTime).getTime();
+    const remainingMs = 30 * 60 * 1000 - elapsedMs;
+    if (remainingMs <= 0) {
+      onAttendanceChange();
+      return;
+    }
+    const timer = setTimeout(() => {
+      onAttendanceChange();
+    }, remainingMs + 1000);
+    return () => clearTimeout(timer);
+  }, [activeBreak?.id, activeBreak?.breakType, activeBreak?.startTime, onAttendanceChange]);
   const hasTakenLunchBreak = attendance?.breaks?.some((b: Break) => b.breakType === 'LUNCH') || false;
   const hasTakenTeaBreak = attendance?.breaks?.some((b: Break) => b.breakType !== 'LUNCH') || false;
 

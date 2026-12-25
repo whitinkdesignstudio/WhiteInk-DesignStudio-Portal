@@ -13,6 +13,7 @@ import {
 } from '@shared';
 import { Navbar } from './components/layout/Navbar';
 import { PushNotificationBanner } from './components/common/PushNotificationBanner';
+import { ChristmasOverlay } from './components/common/ChristmasOverlay';
 import { Sidebar } from './components/layout/Sidebar';
 import { BottomNavigation } from './components/layout/BottomNavigation';
 import { LoginPage } from './pages/LoginPage';
@@ -238,6 +239,7 @@ export default function App() {
   return (
     <AuthProvider>
       <ClientPortalApp />
+      <ChristmasOverlay />
     </AuthProvider>
   );
 }

@@ -151,34 +151,36 @@ export const EodReportModal: React.FC<EodReportModalProps> = ({
             </div>
           ) : (
             <>
-              {/* Completed Tasks List */}
-              <div className="space-y-2">
-                <h3 className="text-xs font-bold text-[#1C1917] uppercase tracking-wider flex items-center gap-1.5">
-                  <CheckCircle2 className="h-4 w-4 text-[#2D6A4F]" />
-                  Completed Deliverables & Tasks ({completedTasks.length})
-                </h3>
-                <div className="divide-y divide-[#F5EFE6] border border-[#EDE7DD] rounded-2xl overflow-hidden bg-white">
-                  {completedTasks.length === 0 ? (
-                    <div className="p-4 text-center text-xs text-[#78716C]">
-                      No tasks completed today.
-                    </div>
-                  ) : (
-                    completedTasks.map((item) => (
-                      <div key={item.id} className="p-3 flex items-center justify-between gap-3 text-xs">
-                        <div className="min-w-0">
-                          <p className="font-bold text-[#1C1917] truncate">{item.title}</p>
-                          <p className="text-[11px] text-[#78716C]">{item.projectName || 'Task'}</p>
-                        </div>
-                        {item.timeSpentMinutes ? (
-                          <span className="shrink-0 text-[11px] font-semibold text-[#BA954F] bg-[#FAF4EC] px-2 py-0.5 rounded-full border border-[#EDE3D4]">
-                            {item.timeSpentMinutes}m spent
-                          </span>
-                        ) : null}
+              {/* Completed Tasks List (hidden during clock-out so only pending tasks are shown) */}
+              {!isMandatory && (
+                <div className="space-y-2">
+                  <h3 className="text-xs font-bold text-[#1C1917] uppercase tracking-wider flex items-center gap-1.5">
+                    <CheckCircle2 className="h-4 w-4 text-[#2D6A4F]" />
+                    Completed Deliverables & Tasks ({completedTasks.length})
+                  </h3>
+                  <div className="divide-y divide-[#F5EFE6] border border-[#EDE7DD] rounded-2xl overflow-hidden bg-white">
+                    {completedTasks.length === 0 ? (
+                      <div className="p-4 text-center text-xs text-[#78716C]">
+                        No tasks completed today.
                       </div>
-                    ))
-                  )}
+                    ) : (
+                      completedTasks.map((item) => (
+                        <div key={item.id} className="p-3 flex items-center justify-between gap-3 text-xs">
+                          <div className="min-w-0">
+                            <p className="font-bold text-[#1C1917] truncate">{item.title}</p>
+                            <p className="text-[11px] text-[#78716C]">{item.projectName || 'Task'}</p>
+                          </div>
+                          {item.timeSpentMinutes ? (
+                            <span className="shrink-0 text-[11px] font-semibold text-[#BA954F] bg-[#FAF4EC] px-2 py-0.5 rounded-full border border-[#EDE3D4]">
+                              {item.timeSpentMinutes}m spent
+                            </span>
+                          ) : null}
+                        </div>
+                      ))
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* In Progress Tasks */}
               <div className="space-y-2">

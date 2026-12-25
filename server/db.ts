@@ -2020,6 +2020,7 @@ class DatabaseService {
   }
 
   public getAttendances(filters?: { userId?: string; date?: string; startDate?: string; endDate?: string; status?: AttendanceStatus }) {
+    this.autoCloseExpiredLunchBreaks();
     let result = [...this.data.attendances];
     if (!filters) return result.map((a) => this.getAttendanceWithDetails(a));
 
@@ -2040,9 +2041,56 @@ class DatabaseService {
   }
 
   public getTodayAttendance(userId: string, dateStr: string = getTodayDateString()): AttendanceWithDetails | null {
+    this.autoCloseExpiredLunchBreaks();
     const record = this.data.attendances.find((a) => a.userId === userId && a.date === dateStr);
     if (!record) return null;
     return this.getAttendanceWithDetails(record);
+  }
+
+  /**
+   * Automatically ends any active LUNCH break that has been running for 30+ minutes,
+   * setting its endTime to exactly startTime + 30 minutes (durationMinutes = 30).
+   */
+  public autoCloseExpiredLunchBreaks(): number {
+    const LUNCH_MAX_MS = 30 * 60 * 1000;
+    const nowMs = Date.now();
+    let closedCount = 0;
+
+    for (const brk of this.data.breaks) {
+      if (brk.endTime || brk.breakType !== 'LUNCH') continue;
+      const startMs = new Date(brk.startTime).getTime();
+      if (isNaN(startMs) || nowMs - startMs < LUNCH_MAX_MS) continue;
+
+      const endIso = new Date(startMs + LUNCH_MAX_MS).toISOString();
+      brk.endTime = endIso;
+      brk.durationMinutes = 30;
+      brk.updatedAt = new Date().toISOString();
+      closedCount++;
+
+      const record = this.data.attendances.find((a) => a.id === brk.attendanceId);
+      if (record) {
+        const breaks = this.getBreaksForAttendance(record.id);
+        record.totalBreakMinutes = breaks.reduce((sum, b) => sum + (b.durationMinutes || 0), 0);
+        record.updatedAt = new Date().toISOString();
+
+        if (prisma && this.isPrismaActive) {
+          prisma.break
+            .update({
+              where: { id: brk.id },
+              data: { endTime: new Date(endIso), durationMinutes: 30 },
+            })
+            .catch(() => {});
+          prisma.attendance
+            .update({
+              where: { id: record.id },
+              data: { totalBreakMinutes: record.totalBreakMinutes },
+            })
+            .catch(() => {});
+        }
+      }
+    }
+
+    return closedCount;
   }
 
   public clockIn(userId: string, customTimestamp?: string, clockInReason?: string): AttendanceWithDetails {
@@ -2124,6 +2172,7 @@ class DatabaseService {
   }
 
   public clockOut(userId: string, customTimestamp?: string, earlyClockOutReason?: string, clockOutReason?: string, tomorrowTask?: string): AttendanceWithDetails {
+    this.autoCloseExpiredLunchBreaks();
     const now = customTimestamp ? new Date(customTimestamp) : new Date();
     const today = getTodayDateString(now);
 
@@ -2244,6 +2293,7 @@ class DatabaseService {
   }
 
   public startBreak(userId: string, customTimestamp?: string, breakType?: 'LUNCH' | 'REGULAR'): AttendanceWithDetails {
+    this.autoCloseExpiredLunchBreaks();
     const now = customTimestamp ? new Date(customTimestamp) : new Date();
     const today = getTodayDateString(now);
 
@@ -2286,6 +2336,7 @@ class DatabaseService {
   }
 
   public endBreak(userId: string, customTimestamp?: string): AttendanceWithDetails {
+    this.autoCloseExpiredLunchBreaks();
     const now = customTimestamp ? new Date(customTimestamp) : new Date();
     const today = getTodayDateString(now);
 
