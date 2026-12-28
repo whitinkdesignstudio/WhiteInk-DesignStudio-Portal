@@ -251,6 +251,7 @@ model Attendance {
   date                    String           // Format: YYYY-MM-DD
   clockIn                 DateTime?
   clockOut                DateTime?
+  earlyClockOutReason     String?
   status                  AttendanceStatus @default(PRESENT)
   totalWorkingMinutes     Int              @default(0)
   totalBreakMinutes       Int              @default(0)

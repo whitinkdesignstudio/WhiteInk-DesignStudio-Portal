@@ -2259,9 +2259,11 @@ class DatabaseService {
             totalWorkingMinutes,
             effectiveWorkingMinutes,
             status,
-          } as any,
+          },
         })
-        .catch(() => {});
+        .catch((err) => {
+          console.error('[DB] Failed to persist clockOut to Prisma:', err?.message || err);
+        });
     }
 
     // Auto-create tomorrow's To-Do and send reminder notification if provided
