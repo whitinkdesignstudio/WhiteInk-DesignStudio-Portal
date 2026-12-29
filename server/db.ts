@@ -298,6 +298,7 @@ export interface EodReportRecord {
   inProgressTasks: EodTaskReportItemRecord[];
   summaryNote?: string | null;
   blockers?: string | null;
+  tomorrowTask?: string | null;
   submittedAt: string;
 }
 
@@ -625,6 +626,22 @@ class DatabaseService {
   private isInitialized = false;
   private isPrismaActive = false;
   private initPromise: Promise<void> | null = null;
+  private deferAttendanceWrites = false;
+
+  /**
+   * Executes a synchronous attendance mutation without firing duplicate
+   * background Prisma writes (use when the caller immediately awaits
+   * persistAttendanceToDb / persistEodReportToDb / persistTaskTimeLogsForUserDate).
+   */
+  public runDeferredPersistence<T>(fn: () => T): T {
+    const prev = this.deferAttendanceWrites;
+    this.deferAttendanceWrites = true;
+    try {
+      return fn();
+    } finally {
+      this.deferAttendanceWrites = prev;
+    }
+  }
 
   constructor() {
     this.init().catch((err) => {
@@ -696,6 +713,9 @@ class DatabaseService {
         meetings,
         googleInt,
         todos,
+        eodReports,
+        overtimeSessions,
+        taskTimeLogs,
       ] = await Promise.all([
         prisma.user.findMany().catch((err) => { console.warn('Prisma load users err:', err?.message); return []; }),
         prisma.client.findMany().catch((err) => { console.warn('Prisma load clients err:', err?.message); return []; }),
@@ -721,6 +741,9 @@ class DatabaseService {
         prisma.meeting.findMany().catch((err) => { console.warn('Prisma load meetings err:', err?.message); return []; }),
         prisma.googleIntegration.findFirst().catch((err) => { console.warn('Prisma load googleIntegration err:', err?.message); return null; }),
         (prisma as any).personalTodo?.findMany().catch((err: any) => { console.warn('Prisma load todos err:', err?.message); return []; }) || [],
+        (prisma as any).eodReport?.findMany().catch((err: any) => { console.warn('Prisma load eodReports err:', err?.message); return []; }) || [],
+        (prisma as any).overtimeSession?.findMany().catch((err: any) => { console.warn('Prisma load overtimeSessions err:', err?.message); return []; }) || [],
+        (prisma as any).taskTimeLog?.findMany().catch((err: any) => { console.warn('Prisma load taskTimeLogs err:', err?.message); return []; }) || [],
       ]);
 
       this.data = {
@@ -762,13 +785,17 @@ class DatabaseService {
           clockIn: toNullableIsoSafe(a.clockIn),
           clockOut: toNullableIsoSafe(a.clockOut),
           earlyClockOutReason: a.earlyClockOutReason ?? null,
+          clockInReason: a.clockInReason ?? null,
+          clockOutReason: a.clockOutReason ?? null,
+          totalOvertimeMinutes: a.totalOvertimeMinutes ?? 0,
           sheetsSyncedAt: toNullableIsoSafe(a.sheetsSyncedAt),
           sheetsRowIndex: a.sheetsRowIndex ?? null,
           createdAt: toIsoSafe(a.createdAt),
           updatedAt: toIsoSafe(a.updatedAt),
         })) as AttendanceRecord[],
-        breaks: breaks.map((b) => ({
+        breaks: breaks.map((b: any) => ({
           ...b,
+          breakType: b.breakType === 'LUNCH' ? 'LUNCH' : 'REGULAR',
           startTime: toIsoSafe(b.startTime),
           endTime: toNullableIsoSafe(b.endTime),
           createdAt: toIsoSafe(b.createdAt),
@@ -857,9 +884,48 @@ class DatabaseService {
           createdAt: toIsoSafe(t.createdAt),
           updatedAt: toIsoSafe(t.updatedAt),
         })) as PersonalTodoRecord[],
-        taskTimeLogs: this.data?.taskTimeLogs || [],
-        eodReports: this.data?.eodReports || [],
-        overtimeSessions: this.data?.overtimeSessions || [],
+        taskTimeLogs: (taskTimeLogs || []).map((l: any) => ({
+          id: String(l.id),
+          taskId: String(l.taskId),
+          taskTitle: String(l.taskTitle || 'Untitled Task'),
+          projectId: String(l.projectId || ''),
+          projectName: String(l.projectName || 'General Project'),
+          userId: String(l.userId),
+          userName: l.userName ?? undefined,
+          date: String(l.date),
+          durationMinutes: Number(l.durationMinutes) || 1,
+          notes: l.notes ?? null,
+          createdAt: toIsoSafe(l.createdAt),
+        })) as TaskTimeLogRecord[],
+        eodReports: (eodReports || []).map((r: any) => ({
+          id: String(r.id),
+          userId: String(r.userId),
+          userName: String(r.userName || 'Team Member'),
+          userEmail: String(r.userEmail || ''),
+          date: String(r.date),
+          totalWorkingMinutes: Number(r.totalWorkingMinutes) || 0,
+          totalBreakMinutes: Number(r.totalBreakMinutes) || 0,
+          completedTasks: Array.isArray(r.completedTasks) ? r.completedTasks : [],
+          inProgressTasks: Array.isArray(r.inProgressTasks) ? r.inProgressTasks : [],
+          summaryNote: r.summaryNote ?? null,
+          blockers: r.blockers ?? null,
+          tomorrowTask: r.tomorrowTask ?? null,
+          submittedAt: toIsoSafe(r.submittedAt),
+        })) as EodReportRecord[],
+        overtimeSessions: (overtimeSessions || []).map((s: any) => ({
+          id: String(s.id),
+          attendanceId: String(s.attendanceId),
+          userId: String(s.userId),
+          date: String(s.date),
+          startTime: toIsoSafe(s.startTime),
+          endTime: toNullableIsoSafe(s.endTime),
+          durationMinutes: Number(s.durationMinutes) || 0,
+          reason: s.reason ?? null,
+          taskId: s.taskId ?? null,
+          taskTitle: s.taskTitle ?? null,
+          createdAt: toIsoSafe(s.createdAt),
+          updatedAt: toIsoSafe(s.updatedAt),
+        })) as OvertimeSessionRecord[],
         googleIntegration: googleInt
           ? ({
               ...googleInt,
@@ -2019,18 +2085,36 @@ class DatabaseService {
     };
   }
 
-  public getAttendances(filters?: { userId?: string; date?: string; startDate?: string; endDate?: string; status?: AttendanceStatus }) {
+  public getAttendances(filters?: { userId?: string; date?: string; startDate?: string; endDate?: string; status?: AttendanceStatus; search?: string }) {
     this.autoCloseExpiredLunchBreaks();
     this.autoClockOutMissedShifts();
     this.autoCloseMissedOvertimeSessions();
     let result = [...this.data.attendances];
-    if (!filters) return result.map((a) => this.getAttendanceWithDetails(a));
+    if (!filters) {
+      result.sort((a, b) => b.date.localeCompare(a.date));
+      return result.map((a) => this.getAttendanceWithDetails(a));
+    }
 
     if (filters.userId) result = result.filter((a) => a.userId === filters.userId);
     if (filters.date) result = result.filter((a) => a.date === filters.date);
     if (filters.startDate) result = result.filter((a) => a.date >= filters.startDate!);
     if (filters.endDate) result = result.filter((a) => a.date <= filters.endDate!);
     if (filters.status) result = result.filter((a) => a.status === filters.status);
+    if (filters.search && filters.search.trim()) {
+      const q = filters.search.trim().toLowerCase();
+      result = result.filter((a) => {
+        const u = this.getUserById(a.userId);
+        return (
+          a.date.toLowerCase().includes(q) ||
+          a.status.toLowerCase().includes(q) ||
+          (a.clockInReason || '').toLowerCase().includes(q) ||
+          (a.clockOutReason || '').toLowerCase().includes(q) ||
+          (a.earlyClockOutReason || '').toLowerCase().includes(q) ||
+          (u?.name || '').toLowerCase().includes(q) ||
+          (u?.email || '').toLowerCase().includes(q)
+        );
+      });
+    }
 
     result.sort((a, b) => b.date.localeCompare(a.date));
     return result.map((a) => this.getAttendanceWithDetails(a));
@@ -2202,11 +2286,12 @@ class DatabaseService {
             data: {
               clockOut: new Date(clockOutIso),
               earlyClockOutReason: MISSED_REASON,
+              clockOutReason: MISSED_REASON,
               totalBreakMinutes,
               totalWorkingMinutes,
               effectiveWorkingMinutes,
               status,
-            },
+            } as any,
           })
           .catch((err) => {
             console.error('[DB] Failed to persist auto clock-out to Prisma:', err?.message || err);
@@ -2250,16 +2335,19 @@ class DatabaseService {
         if (cleanReason) record.clockInReason = cleanReason;
         record.updatedAt = new Date().toISOString();
 
-        if (prisma && this.isPrismaActive) {
+        if (prisma && this.isPrismaActive && !this.deferAttendanceWrites) {
           prisma.attendance
             .update({
               where: { id: record.id },
               data: {
                 clockIn: new Date(clockInTimeIso),
+                clockInReason: cleanReason,
                 status: initialStatus,
-              },
+              } as any,
             })
-            .catch(() => {});
+            .catch((err) => {
+              console.error('[DB] Failed to persist clockIn update to Prisma:', err?.message || err);
+            });
         }
       }
     } else {
@@ -2280,7 +2368,7 @@ class DatabaseService {
       this.data.attendances.push(newAttendance);
       record = newAttendance;
 
-      if (prisma && this.isPrismaActive) {
+      if (prisma && this.isPrismaActive && !this.deferAttendanceWrites) {
         prisma.attendance
           .create({
             data: {
@@ -2288,15 +2376,27 @@ class DatabaseService {
               userId: newAttendance.userId,
               date: newAttendance.date,
               clockIn: new Date(clockInTimeIso),
+              clockInReason: cleanReason,
               status: newAttendance.status,
               totalWorkingMinutes: 0,
               totalBreakMinutes: 0,
               effectiveWorkingMinutes: 0,
-            },
+              totalOvertimeMinutes: 0,
+            } as any,
           })
-          .catch(() => {});
+          .catch((err) => {
+            console.error('[DB] Failed to persist clockIn create to Prisma:', err?.message || err);
+          });
       }
     }
+
+    this.logActivity({
+      userId,
+      action: 'CLOCK_IN',
+      entityType: 'ATTENDANCE',
+      entityId: record.id,
+      details: `Clocked in on ${today} (${initialStatus})${cleanReason ? ` - Reason: ${cleanReason}` : ''}`,
+    });
 
     return this.getAttendanceWithDetails(record);
   }
@@ -2350,7 +2450,7 @@ class DatabaseService {
       activeBreak.durationMinutes = Math.max(0, Math.floor((bEnd - bStart) / 60000));
       activeBreak.updatedAt = new Date().toISOString();
 
-      if (prisma && this.isPrismaActive) {
+      if (prisma && this.isPrismaActive && !this.deferAttendanceWrites) {
         prisma.break
           .update({
             where: { id: activeBreak.id },
@@ -2386,18 +2486,19 @@ class DatabaseService {
     record.status = status;
     record.updatedAt = new Date().toISOString();
 
-    if (prisma && this.isPrismaActive) {
+    if (prisma && this.isPrismaActive && !this.deferAttendanceWrites) {
       prisma.attendance
         .update({
           where: { id: record.id },
           data: {
             clockOut: new Date(clockOutIso),
             earlyClockOutReason: finalReason,
+            clockOutReason: finalReason,
             totalBreakMinutes,
             totalWorkingMinutes,
             effectiveWorkingMinutes,
             status,
-          },
+          } as any,
         })
         .catch((err) => {
           console.error('[DB] Failed to persist clockOut to Prisma:', err?.message || err);
@@ -2428,6 +2529,14 @@ class DatabaseService {
         console.warn('[TODO/NOTIFICATION] Failed to auto-schedule tomorrow task:', err?.message);
       }
     }
+
+    this.logActivity({
+      userId,
+      action: 'CLOCK_OUT',
+      entityType: 'ATTENDANCE',
+      entityId: record.id,
+      details: `Clocked out on ${today} (${status}, ${totalWorkingMinutes}m work, ${totalBreakMinutes}m break)${finalReason ? ` - Reason: ${finalReason}` : ''}`,
+    });
 
     return this.getAttendanceWithDetails(record);
   }
@@ -2478,7 +2587,7 @@ class DatabaseService {
     };
     this.data.breaks.push(newBreak);
 
-    if (prisma && this.isPrismaActive) {
+    if (prisma && this.isPrismaActive && !this.deferAttendanceWrites) {
       prisma.break
         .create({
           data: {
@@ -2486,10 +2595,21 @@ class DatabaseService {
             attendanceId: newBreak.attendanceId,
             startTime: new Date(newBreak.startTime),
             durationMinutes: 0,
-          },
+            breakType: newBreak.breakType || 'REGULAR',
+          } as any,
         })
-        .catch(() => {});
+        .catch((err) => {
+          console.error('[DB] Failed to persist break create to Prisma:', err?.message || err);
+        });
     }
+
+    this.logActivity({
+      userId,
+      action: 'BREAK_STARTED',
+      entityType: 'ATTENDANCE',
+      entityId: record.id,
+      details: `Started ${newBreak.breakType || 'REGULAR'} break on ${today}`,
+    });
 
     return this.getAttendanceWithDetails(record);
   }
@@ -2520,7 +2640,7 @@ class DatabaseService {
     record.totalBreakMinutes = breaks.reduce((sum, b) => sum + (b.durationMinutes || 0), 0);
     record.updatedAt = new Date().toISOString();
 
-    if (prisma && this.isPrismaActive) {
+    if (prisma && this.isPrismaActive && !this.deferAttendanceWrites) {
       prisma.break
         .update({
           where: { id: activeBreak.id },
@@ -2529,15 +2649,27 @@ class DatabaseService {
             durationMinutes: activeBreak.durationMinutes,
           },
         })
-        .catch(() => {});
+        .catch((err) => {
+          console.error('[DB] Failed to persist break end to Prisma:', err?.message || err);
+        });
 
       prisma.attendance
         .update({
           where: { id: record.id },
           data: { totalBreakMinutes: record.totalBreakMinutes },
         })
-        .catch(() => {});
+        .catch((err) => {
+          console.error('[DB] Failed to persist totalBreakMinutes to Prisma:', err?.message || err);
+        });
     }
+
+    this.logActivity({
+      userId,
+      action: 'BREAK_ENDED',
+      entityType: 'ATTENDANCE',
+      entityId: record.id,
+      details: `Ended ${activeBreak.breakType || 'REGULAR'} break (${activeBreak.durationMinutes}m) on ${today}`,
+    });
 
     return this.getAttendanceWithDetails(record);
   }
@@ -2577,6 +2709,28 @@ class DatabaseService {
         updatedAt: now.toISOString(),
       };
       this.data.attendances.push(record);
+
+      if (prisma && this.isPrismaActive && !this.deferAttendanceWrites) {
+        prisma.attendance
+          .create({
+            data: {
+              id: record.id,
+              userId: record.userId,
+              date: record.date,
+              clockIn: new Date(record.clockIn!),
+              clockOut: new Date(record.clockOut!),
+              clockInReason: record.clockInReason,
+              status: record.status,
+              totalWorkingMinutes: 0,
+              totalBreakMinutes: 0,
+              effectiveWorkingMinutes: 0,
+              totalOvertimeMinutes: 0,
+            } as any,
+          })
+          .catch((err) => {
+            console.error('[DB] Failed to persist overtime attendance create to Prisma:', err?.message || err);
+          });
+      }
     }
 
     const active = this.data.overtimeSessions.find((s) => s.attendanceId === record!.id && !s.endTime);
@@ -2606,6 +2760,27 @@ class DatabaseService {
     };
 
     this.data.overtimeSessions.push(newSession);
+
+    if (prisma && this.isPrismaActive && !this.deferAttendanceWrites && (prisma as any).overtimeSession) {
+      (prisma as any).overtimeSession
+        .create({
+          data: {
+            id: newSession.id,
+            attendanceId: newSession.attendanceId,
+            userId: newSession.userId,
+            date: newSession.date,
+            startTime: new Date(newSession.startTime),
+            endTime: null,
+            durationMinutes: 0,
+            reason: newSession.reason,
+            taskId: newSession.taskId,
+            taskTitle: newSession.taskTitle,
+          },
+        })
+        .catch((err: any) => {
+          console.error('[DB] Failed to persist overtimeSession create to Prisma:', err?.message || err);
+        });
+    }
 
     this.logActivity({
       userId,
@@ -2650,6 +2825,34 @@ class DatabaseService {
     record.totalOvertimeMinutes = totalOvertime;
     record.effectiveWorkingMinutes = (record.totalWorkingMinutes || 0) + totalOvertime;
     record.updatedAt = endIso;
+
+    if (prisma && this.isPrismaActive && !this.deferAttendanceWrites) {
+      if ((prisma as any).overtimeSession) {
+        (prisma as any).overtimeSession
+          .update({
+            where: { id: activeSession.id },
+            data: {
+              endTime: new Date(endIso),
+              durationMinutes: duration,
+              reason: activeSession.reason,
+            },
+          })
+          .catch((err: any) => {
+            console.error('[DB] Failed to persist overtimeSession end to Prisma:', err?.message || err);
+          });
+      }
+      prisma.attendance
+        .update({
+          where: { id: record.id },
+          data: {
+            totalOvertimeMinutes: totalOvertime,
+            effectiveWorkingMinutes: record.effectiveWorkingMinutes,
+          } as any,
+        })
+        .catch((err) => {
+          console.error('[DB] Failed to persist overtime totals to Prisma:', err?.message || err);
+        });
+    }
 
     if (activeSession.taskId) {
       try {
@@ -2711,6 +2914,28 @@ class DatabaseService {
         updatedAt: now.toISOString(),
       };
       this.data.attendances.push(record);
+
+      if (prisma && this.isPrismaActive && !this.deferAttendanceWrites) {
+        prisma.attendance
+          .create({
+            data: {
+              id: record.id,
+              userId: record.userId,
+              date: record.date,
+              clockIn: new Date(record.clockIn!),
+              clockOut: new Date(record.clockOut!),
+              clockInReason: record.clockInReason,
+              status: record.status,
+              totalWorkingMinutes: 0,
+              totalBreakMinutes: 0,
+              effectiveWorkingMinutes: 0,
+              totalOvertimeMinutes: 0,
+            } as any,
+          })
+          .catch((err) => {
+            console.error('[DB] Failed to persist manual overtime attendance create to Prisma:', err?.message || err);
+          });
+      }
     }
 
     let taskTitle = data.taskTitle || null;
@@ -2744,6 +2969,40 @@ class DatabaseService {
     record.totalOvertimeMinutes = totalOvertime;
     record.effectiveWorkingMinutes = (record.totalWorkingMinutes || 0) + totalOvertime;
     record.updatedAt = now.toISOString();
+
+    if (prisma && this.isPrismaActive && !this.deferAttendanceWrites) {
+      if ((prisma as any).overtimeSession) {
+        (prisma as any).overtimeSession
+          .create({
+            data: {
+              id: newSession.id,
+              attendanceId: newSession.attendanceId,
+              userId: newSession.userId,
+              date: newSession.date,
+              startTime: new Date(newSession.startTime),
+              endTime: new Date(endIso),
+              durationMinutes: duration,
+              reason: newSession.reason,
+              taskId: newSession.taskId,
+              taskTitle: newSession.taskTitle,
+            },
+          })
+          .catch((err: any) => {
+            console.error('[DB] Failed to persist manual overtimeSession create to Prisma:', err?.message || err);
+          });
+      }
+      prisma.attendance
+        .update({
+          where: { id: record.id },
+          data: {
+            totalOvertimeMinutes: totalOvertime,
+            effectiveWorkingMinutes: record.effectiveWorkingMinutes,
+          } as any,
+        })
+        .catch((err) => {
+          console.error('[DB] Failed to persist manual overtime totals to Prisma:', err?.message || err);
+        });
+    }
 
     if (data.taskId) {
       try {
@@ -2805,6 +3064,21 @@ class DatabaseService {
       session.updatedAt = endIso;
       closedCount++;
 
+      if (prisma && this.isPrismaActive && (prisma as any).overtimeSession) {
+        (prisma as any).overtimeSession
+          .update({
+            where: { id: session.id },
+            data: {
+              endTime: new Date(endIso),
+              durationMinutes: duration,
+              reason: session.reason,
+            },
+          })
+          .catch((err: any) => {
+            console.error('[DB] Failed to persist auto-closed overtimeSession to Prisma:', err?.message || err);
+          });
+      }
+
       const record = this.data.attendances.find((a) => a.id === session.attendanceId);
       if (record) {
         const sessions = this.getOvertimeSessionsForAttendance(record.id);
@@ -2812,6 +3086,20 @@ class DatabaseService {
         record.totalOvertimeMinutes = totalOvertime;
         record.effectiveWorkingMinutes = (record.totalWorkingMinutes || 0) + totalOvertime;
         record.updatedAt = endIso;
+
+        if (prisma && this.isPrismaActive) {
+          prisma.attendance
+            .update({
+              where: { id: record.id },
+              data: {
+                totalOvertimeMinutes: totalOvertime,
+                effectiveWorkingMinutes: record.effectiveWorkingMinutes,
+              } as any,
+            })
+            .catch((err) => {
+              console.error('[DB] Failed to persist auto-closed overtime totals to Prisma:', err?.message || err);
+            });
+        }
       }
 
       if (session.taskId) {
@@ -2879,7 +3167,7 @@ class DatabaseService {
     };
 
     const weeklyTrend: Array<{ date: string; day: string; present: number; absent: number; late: number }> = [];
-    const baseDate = new Date(dateStr);
+    const baseDate = new Date(`${dateStr}T12:00:00+05:30`);
     const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
     for (let i = 29; i >= 0; i--) {
@@ -2948,6 +3236,29 @@ class DatabaseService {
 
     if (!this.data.taskTimeLogs) this.data.taskTimeLogs = [];
     this.data.taskTimeLogs.push(record);
+
+    if (prisma && this.isPrismaActive && !this.deferAttendanceWrites && (prisma as any).taskTimeLog) {
+      (prisma as any).taskTimeLog
+        .create({
+          data: {
+            id: record.id,
+            taskId: record.taskId,
+            taskTitle: record.taskTitle,
+            projectId: record.projectId,
+            projectName: record.projectName,
+            userId: record.userId,
+            userName: record.userName ?? null,
+            date: record.date,
+            durationMinutes: record.durationMinutes,
+            notes: record.notes ?? null,
+            createdAt: new Date(record.createdAt),
+          },
+        })
+        .catch((err: any) => {
+          console.error('[DB] Failed to persist taskTimeLog to Prisma:', err?.message || err);
+        });
+    }
+
     return record;
   }
 
@@ -3114,6 +3425,7 @@ class DatabaseService {
       inProgressTasks: inProgressTasks || [],
       summaryNote: data.summaryNote || null,
       blockers: data.blockers || null,
+      tomorrowTask: data.tomorrowTask?.trim() || null,
       submittedAt: new Date().toISOString(),
     };
 
@@ -3122,6 +3434,56 @@ class DatabaseService {
     } else {
       this.data.eodReports.push(report);
     }
+
+    if (prisma && this.isPrismaActive && !this.deferAttendanceWrites && (prisma as any).eodReport) {
+      (prisma as any).eodReport
+        .upsert({
+          where: {
+            userId_date: {
+              userId: report.userId,
+              date: report.date,
+            },
+          },
+          update: {
+            userName: report.userName,
+            userEmail: report.userEmail,
+            totalWorkingMinutes: report.totalWorkingMinutes,
+            totalBreakMinutes: report.totalBreakMinutes,
+            completedTasks: report.completedTasks,
+            inProgressTasks: report.inProgressTasks,
+            summaryNote: report.summaryNote,
+            blockers: report.blockers,
+            tomorrowTask: report.tomorrowTask,
+            submittedAt: new Date(report.submittedAt),
+          },
+          create: {
+            id: report.id,
+            userId: report.userId,
+            userName: report.userName,
+            userEmail: report.userEmail,
+            date: report.date,
+            totalWorkingMinutes: report.totalWorkingMinutes,
+            totalBreakMinutes: report.totalBreakMinutes,
+            completedTasks: report.completedTasks,
+            inProgressTasks: report.inProgressTasks,
+            summaryNote: report.summaryNote,
+            blockers: report.blockers,
+            tomorrowTask: report.tomorrowTask,
+            submittedAt: new Date(report.submittedAt),
+          },
+        })
+        .catch((err: any) => {
+          console.error('[DB] Failed to persist EOD report to Prisma:', err?.message || err);
+        });
+    }
+
+    this.logActivity({
+      userId: data.userId,
+      action: 'EOD_SUBMITTED',
+      entityType: 'ATTENDANCE',
+      entityId: report.id,
+      details: `Submitted EOD report for ${date}: ${(data.summaryNote || '').slice(0, 200)}`,
+    });
 
     if (data.tomorrowTask && data.tomorrowTask.trim()) {
       try {
@@ -3854,7 +4216,9 @@ class DatabaseService {
           att.status = 'ON_LEAVE';
           att.updatedAt = now;
           if (prisma && this.isPrismaActive) {
-            prisma.attendance.update({ where: { id: att.id }, data: { status: 'ON_LEAVE' } }).catch(() => {});
+            prisma.attendance
+              .update({ where: { id: att.id }, data: { status: 'ON_LEAVE' } })
+              .catch((err) => console.error('[DB] Failed to persist leave ON_LEAVE update:', err?.message || err));
           }
         } else {
           const newAtt: AttendanceRecord = {
@@ -3867,12 +4231,30 @@ class DatabaseService {
             totalWorkingMinutes: 0,
             totalBreakMinutes: 0,
             effectiveWorkingMinutes: 0,
+            totalOvertimeMinutes: 0,
             createdAt: now,
             updatedAt: now,
           };
           this.data.attendances.push(newAtt);
           if (prisma && this.isPrismaActive) {
-            prisma.attendance.create({ data: newAtt as any }).catch(() => {});
+            prisma.attendance
+              .create({
+                data: {
+                  id: newAtt.id,
+                  userId: newAtt.userId,
+                  date: newAtt.date,
+                  clockIn: null,
+                  clockOut: null,
+                  status: 'ON_LEAVE',
+                  totalWorkingMinutes: 0,
+                  totalBreakMinutes: 0,
+                  effectiveWorkingMinutes: 0,
+                  totalOvertimeMinutes: 0,
+                  createdAt: new Date(now),
+                  updatedAt: new Date(now),
+                } as any,
+              })
+              .catch((err) => console.error('[DB] Failed to persist leave ON_LEAVE create:', err?.message || err));
           }
         }
         cur.setDate(cur.getDate() + 1);
@@ -4214,7 +4596,14 @@ class DatabaseService {
     }
 
     if (prisma && this.isPrismaActive) {
-      prisma.activityLog.create({ data: newAct as any }).catch(() => {});
+      prisma.activityLog.create({
+        data: {
+          ...newAct,
+          createdAt: new Date(newAct.createdAt),
+        } as any,
+      }).catch((err) => {
+        console.error('[DB] Failed to persist activityLog:', err?.message || err);
+      });
     }
 
     return newAct;
@@ -4475,7 +4864,9 @@ class DatabaseService {
             updatedAt: new Date(now),
           },
         })
-        .catch(() => {});
+        .catch((err) => {
+          console.error('[DB] Failed to persist scheduleOverride upsert:', err?.message || err);
+        });
     }
 
     if (adminUserId) {
@@ -4498,7 +4889,9 @@ class DatabaseService {
     this.data.scheduleOverrides.splice(index, 1);
 
     if (prisma && this.isPrismaActive) {
-      prisma.employeeScheduleOverride.delete({ where: { userId } }).catch(() => {});
+      prisma.employeeScheduleOverride.delete({ where: { userId } }).catch((err) => {
+        console.error('[DB] Failed to persist scheduleOverride delete:', err?.message || err);
+      });
     }
 
     if (adminUserId) {
@@ -4547,8 +4940,17 @@ class DatabaseService {
       updatedAt: now,
     };
 
-    if (prisma && this.isPrismaActive) {
-      prisma.attendance.update({ where: { id }, data: { ...updates, updatedAt: new Date(now) } as any }).catch(() => {});
+    if (prisma && this.isPrismaActive && !this.deferAttendanceWrites) {
+      const prismaData: any = {
+        ...updates,
+        ...(updates.clockIn !== undefined ? { clockIn: updates.clockIn ? new Date(updates.clockIn) : null } : {}),
+        ...(updates.clockOut !== undefined ? { clockOut: updates.clockOut ? new Date(updates.clockOut) : null } : {}),
+        ...(updates.sheetsSyncedAt !== undefined ? { sheetsSyncedAt: updates.sheetsSyncedAt ? new Date(updates.sheetsSyncedAt) : null } : {}),
+        updatedAt: new Date(now),
+      };
+      prisma.attendance.update({ where: { id }, data: prismaData }).catch((err) => {
+        console.error('[DB] Failed to persist adminUpdateAttendance to Prisma:', err?.message || err);
+      });
     }
 
     const employee = this.getUserById(old.userId);
@@ -4573,8 +4975,30 @@ class DatabaseService {
     };
     this.data.attendances.push(newAtt);
 
-    if (prisma && this.isPrismaActive) {
-      prisma.attendance.create({ data: newAtt as any }).catch(() => {});
+    if (prisma && this.isPrismaActive && !this.deferAttendanceWrites) {
+      prisma.attendance
+        .create({
+          data: {
+            id: newAtt.id,
+            userId: newAtt.userId,
+            date: newAtt.date,
+            clockIn: newAtt.clockIn ? new Date(newAtt.clockIn) : null,
+            clockOut: newAtt.clockOut ? new Date(newAtt.clockOut) : null,
+            earlyClockOutReason: newAtt.earlyClockOutReason ?? null,
+            clockInReason: newAtt.clockInReason ?? null,
+            clockOutReason: newAtt.clockOutReason ?? null,
+            status: newAtt.status,
+            totalWorkingMinutes: newAtt.totalWorkingMinutes || 0,
+            totalBreakMinutes: newAtt.totalBreakMinutes || 0,
+            effectiveWorkingMinutes: newAtt.effectiveWorkingMinutes || 0,
+            totalOvertimeMinutes: newAtt.totalOvertimeMinutes || 0,
+            createdAt: new Date(now),
+            updatedAt: new Date(now),
+          } as any,
+        })
+        .catch((err) => {
+          console.error('[DB] Failed to persist adminCreateAttendance to Prisma:', err?.message || err);
+        });
     }
 
     const employee = this.getUserById(attendance.userId);
@@ -4587,6 +5011,190 @@ class DatabaseService {
     });
 
     return this.getAttendanceWithDetails(newAtt);
+  }
+
+  /**
+   * Guaranteed PostgreSQL persistence for an attendance record and all of its
+   * associated breaks and overtime sessions. Throws if DB write fails when Prisma is active.
+   */
+  public async persistAttendanceToDb(attendanceId: string): Promise<void> {
+    if (!prisma || !this.isPrismaActive) return;
+    const record = this.data.attendances.find((a) => a.id === attendanceId);
+    if (!record) return;
+
+    await prisma.attendance.upsert({
+      where: { id: record.id },
+      update: {
+        clockIn: record.clockIn ? new Date(record.clockIn) : null,
+        clockOut: record.clockOut ? new Date(record.clockOut) : null,
+        earlyClockOutReason: record.earlyClockOutReason ?? null,
+        clockInReason: record.clockInReason ?? null,
+        clockOutReason: record.clockOutReason ?? null,
+        status: record.status,
+        totalWorkingMinutes: record.totalWorkingMinutes || 0,
+        totalBreakMinutes: record.totalBreakMinutes || 0,
+        effectiveWorkingMinutes: record.effectiveWorkingMinutes || 0,
+        totalOvertimeMinutes: record.totalOvertimeMinutes || 0,
+        sheetsSyncedAt: record.sheetsSyncedAt ? new Date(record.sheetsSyncedAt) : null,
+        sheetsRowIndex: record.sheetsRowIndex ?? null,
+        updatedAt: new Date(record.updatedAt || new Date().toISOString()),
+      } as any,
+      create: {
+        id: record.id,
+        userId: record.userId,
+        date: record.date,
+        clockIn: record.clockIn ? new Date(record.clockIn) : null,
+        clockOut: record.clockOut ? new Date(record.clockOut) : null,
+        earlyClockOutReason: record.earlyClockOutReason ?? null,
+        clockInReason: record.clockInReason ?? null,
+        clockOutReason: record.clockOutReason ?? null,
+        status: record.status,
+        totalWorkingMinutes: record.totalWorkingMinutes || 0,
+        totalBreakMinutes: record.totalBreakMinutes || 0,
+        effectiveWorkingMinutes: record.effectiveWorkingMinutes || 0,
+        totalOvertimeMinutes: record.totalOvertimeMinutes || 0,
+        sheetsSyncedAt: record.sheetsSyncedAt ? new Date(record.sheetsSyncedAt) : null,
+        sheetsRowIndex: record.sheetsRowIndex ?? null,
+        createdAt: new Date(record.createdAt || new Date().toISOString()),
+        updatedAt: new Date(record.updatedAt || new Date().toISOString()),
+      } as any,
+    });
+
+    const breaks = this.getBreaksForAttendance(record.id);
+    for (const brk of breaks) {
+      await prisma.break.upsert({
+        where: { id: brk.id },
+        update: {
+          startTime: new Date(brk.startTime),
+          endTime: brk.endTime ? new Date(brk.endTime) : null,
+          durationMinutes: brk.durationMinutes || 0,
+          breakType: brk.breakType || 'REGULAR',
+          updatedAt: new Date(brk.updatedAt || new Date().toISOString()),
+        } as any,
+        create: {
+          id: brk.id,
+          attendanceId: brk.attendanceId,
+          startTime: new Date(brk.startTime),
+          endTime: brk.endTime ? new Date(brk.endTime) : null,
+          durationMinutes: brk.durationMinutes || 0,
+          breakType: brk.breakType || 'REGULAR',
+          createdAt: new Date(brk.createdAt || new Date().toISOString()),
+          updatedAt: new Date(brk.updatedAt || new Date().toISOString()),
+        } as any,
+      });
+    }
+
+    const sessions = this.getOvertimeSessionsForAttendance(record.id);
+    if ((prisma as any).overtimeSession) {
+      for (const s of sessions) {
+        await (prisma as any).overtimeSession.upsert({
+          where: { id: s.id },
+          update: {
+            startTime: new Date(s.startTime),
+            endTime: s.endTime ? new Date(s.endTime) : null,
+            durationMinutes: s.durationMinutes || 0,
+            reason: s.reason ?? null,
+            taskId: s.taskId ?? null,
+            taskTitle: s.taskTitle ?? null,
+            updatedAt: new Date(s.updatedAt || new Date().toISOString()),
+          },
+          create: {
+            id: s.id,
+            attendanceId: s.attendanceId,
+            userId: s.userId,
+            date: s.date,
+            startTime: new Date(s.startTime),
+            endTime: s.endTime ? new Date(s.endTime) : null,
+            durationMinutes: s.durationMinutes || 0,
+            reason: s.reason ?? null,
+            taskId: s.taskId ?? null,
+            taskTitle: s.taskTitle ?? null,
+            createdAt: new Date(s.createdAt || new Date().toISOString()),
+            updatedAt: new Date(s.updatedAt || new Date().toISOString()),
+          },
+        });
+      }
+    }
+  }
+
+  /**
+   * Guaranteed PostgreSQL persistence for an EOD report.
+   * Throws if DB write fails when Prisma is active.
+   */
+  public async persistEodReportToDb(reportId: string): Promise<void> {
+    if (!prisma || !this.isPrismaActive || !(prisma as any).eodReport) return;
+    const report = (this.data.eodReports || []).find((r) => r.id === reportId);
+    if (!report) return;
+
+    await (prisma as any).eodReport.upsert({
+      where: {
+        userId_date: {
+          userId: report.userId,
+          date: report.date,
+        },
+      },
+      update: {
+        userName: report.userName,
+        userEmail: report.userEmail,
+        totalWorkingMinutes: report.totalWorkingMinutes,
+        totalBreakMinutes: report.totalBreakMinutes,
+        completedTasks: report.completedTasks,
+        inProgressTasks: report.inProgressTasks,
+        summaryNote: report.summaryNote ?? null,
+        blockers: report.blockers ?? null,
+        tomorrowTask: report.tomorrowTask ?? null,
+        submittedAt: new Date(report.submittedAt),
+      },
+      create: {
+        id: report.id,
+        userId: report.userId,
+        userName: report.userName,
+        userEmail: report.userEmail,
+        date: report.date,
+        totalWorkingMinutes: report.totalWorkingMinutes,
+        totalBreakMinutes: report.totalBreakMinutes,
+        completedTasks: report.completedTasks,
+        inProgressTasks: report.inProgressTasks,
+        summaryNote: report.summaryNote ?? null,
+        blockers: report.blockers ?? null,
+        tomorrowTask: report.tomorrowTask ?? null,
+        submittedAt: new Date(report.submittedAt),
+      },
+    });
+  }
+
+  /**
+   * Guaranteed PostgreSQL persistence for task time logs for a given user & date.
+   */
+  public async persistTaskTimeLogsForUserDate(userId: string, date: string): Promise<void> {
+    if (!prisma || !this.isPrismaActive || !(prisma as any).taskTimeLog) return;
+    const logs = (this.data.taskTimeLogs || []).filter((l) => l.userId === userId && l.date === date);
+    for (const l of logs) {
+      await (prisma as any).taskTimeLog.upsert({
+        where: { id: l.id },
+        update: {
+          taskTitle: l.taskTitle,
+          projectId: l.projectId,
+          projectName: l.projectName,
+          userName: l.userName ?? null,
+          durationMinutes: l.durationMinutes,
+          notes: l.notes ?? null,
+        },
+        create: {
+          id: l.id,
+          taskId: l.taskId,
+          taskTitle: l.taskTitle,
+          projectId: l.projectId,
+          projectName: l.projectName,
+          userId: l.userId,
+          userName: l.userName ?? null,
+          date: l.date,
+          durationMinutes: l.durationMinutes,
+          notes: l.notes ?? null,
+          createdAt: new Date(l.createdAt),
+        },
+      });
+    }
   }
 
   public updateAttendanceSyncStatus(

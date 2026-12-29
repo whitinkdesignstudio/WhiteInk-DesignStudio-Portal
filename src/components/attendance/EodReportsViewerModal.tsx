@@ -24,6 +24,13 @@ interface EodReportsViewerModalProps {
   initialDate?: string;
 }
 
+function getLocalDateString(d: Date = new Date()): string {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 export const EodReportsViewerModal: React.FC<EodReportsViewerModalProps> = ({
   isOpen,
   onClose,
@@ -32,11 +39,18 @@ export const EodReportsViewerModal: React.FC<EodReportsViewerModalProps> = ({
 }) => {
   const [reports, setReports] = useState<EodReport[]>([]);
   const [selectedReport, setSelectedReport] = useState<EodReport | null>(null);
-  const [selectedDate, setSelectedDate] = useState<string>(initialDate || new Date().toISOString().split('T')[0]);
+  const [selectedDate, setSelectedDate] = useState<string>(initialDate ?? getLocalDateString());
   const [selectedUserId, setSelectedUserId] = useState<string>(initialUserId || 'ALL');
   const [teamUsers, setTeamUsers] = useState<User[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      if (initialDate !== undefined) setSelectedDate(initialDate);
+      if (initialUserId !== undefined) setSelectedUserId(initialUserId || 'ALL');
+    }
+  }, [isOpen, initialDate, initialUserId]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -137,6 +151,18 @@ export const EodReportsViewerModal: React.FC<EodReportsViewerModalProps> = ({
               className="px-3 py-1.5 text-xs bg-white border border-[#DFD5C6] rounded-xl text-[#1C1917] focus:outline-none focus:ring-1 focus:ring-[#BA954F] cursor-pointer shadow-2xs font-semibold"
             />
 
+            <button
+              type="button"
+              onClick={() => setSelectedDate(selectedDate ? '' : getLocalDateString())}
+              className={`px-3 py-1.5 text-xs rounded-xl border transition-colors cursor-pointer font-semibold ${
+                !selectedDate
+                  ? 'bg-[#BA954F] text-white border-[#BA954F]'
+                  : 'bg-white text-[#78716C] border-[#DFD5C6] hover:text-[#1C1917]'
+              }`}
+            >
+              All Dates
+            </button>
+
             {/* Member filter */}
             <select
               value={selectedUserId}
@@ -170,12 +196,32 @@ export const EodReportsViewerModal: React.FC<EodReportsViewerModalProps> = ({
               <span>SUBMISSIONS ({reports.length})</span>
             </div>
 
+            {error && (
+              <div className="p-3 rounded-xl bg-[#FDF2F0] border border-[#F5D5D0] text-[#B91C1C] text-xs flex items-center gap-2 font-medium mb-2">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
+
             {isLoading ? (
               <div className="py-12 text-center text-xs text-[#78716C]">Loading reports...</div>
             ) : reports.length === 0 ? (
-              <div className="py-12 text-center text-xs text-[#78716C] space-y-2">
+              <div className="py-12 text-center text-xs text-[#78716C] space-y-2.5">
                 <Inbox className="h-6 w-6 mx-auto text-[#A8A29E]" />
-                <p>No EOD reports found for selected date.</p>
+                <p>
+                  {selectedDate
+                    ? 'No EOD reports found for selected date.'
+                    : 'No EOD reports found yet.'}
+                </p>
+                {selectedDate && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDate('')}
+                    className="px-3 py-1.5 text-[11px] font-semibold text-[#BA954F] bg-[#FAF4EC] hover:bg-[#F3E8D6] border border-[#EDE3D4] rounded-xl cursor-pointer transition-colors"
+                  >
+                    Show All Dates
+                  </button>
+                )}
               </div>
             ) : (
               reports.map((rep) => {
@@ -197,7 +243,7 @@ export const EodReportsViewerModal: React.FC<EodReportsViewerModalProps> = ({
                       </span>
                     </div>
                     <div className="flex items-center justify-between text-[11px] text-[#78716C]">
-                      <span>Work: {formatHoursMins(rep.totalWorkingMinutes || 0)}</span>
+                      <span>{rep.date} · {formatHoursMins(rep.totalWorkingMinutes || 0)}</span>
                       <span>{new Date(rep.submittedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                     </div>
                   </div>
@@ -309,6 +355,13 @@ export const EodReportsViewerModal: React.FC<EodReportsViewerModalProps> = ({
                   <div className="p-4 rounded-2xl bg-[#FAF7F2] border border-[#EDE7DD] space-y-1">
                     <span className="text-[10px] font-bold text-[#78716C] uppercase tracking-wider">Summary Notes:</span>
                     <p className="text-xs text-[#1C1917] leading-relaxed whitespace-pre-wrap">{selectedReport.summaryNote}</p>
+                  </div>
+                )}
+
+                {selectedReport.tomorrowTask && (
+                  <div className="p-4 rounded-2xl bg-[#FAF4EC] border border-[#EDE3D4] space-y-1">
+                    <span className="text-[10px] font-bold text-[#BA954F] uppercase tracking-wider">Planned for Tomorrow:</span>
+                    <p className="text-xs text-[#1C1917] leading-relaxed whitespace-pre-wrap">{selectedReport.tomorrowTask}</p>
                   </div>
                 )}
 

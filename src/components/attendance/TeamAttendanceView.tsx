@@ -51,10 +51,11 @@ export const TeamAttendanceView: React.FC<TeamAttendanceViewProps> = ({ teamMemb
 
   useEffect(() => {
     fetchTeamData();
-  }, [range, selectedEmployeeId, selectedStatus, startDate, endDate]);
+  }, [range, selectedEmployeeId, selectedStatus, startDate, endDate, search]);
 
-  // Compute live team glance metrics for Today
-  const todayStr = new Date().toISOString().slice(0, 10);
+  // Compute live team glance metrics for Today (using local date, not UTC)
+  const nowDate = new Date();
+  const todayStr = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}-${String(nowDate.getDate()).padStart(2, '0')}`;
   const todayRecords = records.filter((r) => r.date === todayStr);
 
   const workingNow = todayRecords.filter((r) => r.isCurrentlyWorking || (r.clockIn && !r.clockOut && !r.activeBreak));
@@ -241,10 +242,21 @@ export const TeamAttendanceView: React.FC<TeamAttendanceViewProps> = ({ teamMemb
         isLoading={isLoading}
         showUserColumn={true}
         onFilterChange={(filters) => {
-          if (filters.search !== undefined) setSearch(filters.search);
-          if (filters.status !== undefined) setSelectedStatus(filters.status);
-          if (filters.startDate !== undefined) setStartDate(filters.startDate);
-          if (filters.endDate !== undefined) setEndDate(filters.endDate);
+          if ('search' in filters) setSearch(filters.search || '');
+          if ('status' in filters) setSelectedStatus(filters.status || 'ALL');
+          if (filters.startDate !== undefined) {
+            setStartDate(filters.startDate);
+            if (filters.startDate) setRange('custom');
+          }
+          if (filters.endDate !== undefined) {
+            setEndDate(filters.endDate);
+            if (filters.endDate) setRange('custom');
+          }
+          if (filters.search === '' && filters.status === 'ALL' && !filters.startDate && !filters.endDate) {
+            setStartDate('');
+            setEndDate('');
+            if (range === 'custom') setRange('today');
+          }
         }}
       />
     </div>

@@ -145,7 +145,9 @@ export const AttendanceHistoryTable: React.FC<AttendanceHistoryTableProps> = ({
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `attendance_records_${new Date().toISOString().slice(0, 10)}.csv`);
+    const d = new Date();
+    const localDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    link.setAttribute('download', `attendance_records_${localDate}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -376,7 +378,7 @@ export const AttendanceHistoryTable: React.FC<AttendanceHistoryTableProps> = ({
                     {/* Expandable Accordion for Details & Breaks */}
                     {isExpanded && (
                       <tr className="bg-[#FAF7F2]/50">
-                        <td colSpan={showUserColumn ? 9 : 8} className="p-4">
+                        <td colSpan={showUserColumn ? 8 : 7} className="p-4">
                           <div className="bg-white rounded-xl border border-[#EDE7DD] p-4 shadow-xs space-y-3">
                             <div className="flex items-center justify-between text-xs border-b border-[#EDE7DD] pb-2">
                               <span className="font-bold text-neutral-900 flex items-center gap-1.5 font-serif">

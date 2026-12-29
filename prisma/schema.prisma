@@ -104,6 +104,9 @@ model User {
   assignedTasks     Task[]           @relation("TaskAssignee")
   comments          Comment[]
   attendances       Attendance[]
+  eodReports        EodReport[]
+  overtimeSessions  OvertimeSession[]
+  taskTimeLogs      TaskTimeLog[]
   notifications     Notification[]
   requestedApprovals ClientApproval[] @relation("ApprovalRequester")
   reviewedApprovals ClientApproval[] @relation("ApprovalReviewer")
@@ -252,10 +255,13 @@ model Attendance {
   clockIn                 DateTime?
   clockOut                DateTime?
   earlyClockOutReason     String?
+  clockInReason           String?
+  clockOutReason          String?
   status                  AttendanceStatus @default(PRESENT)
   totalWorkingMinutes     Int              @default(0)
   totalBreakMinutes       Int              @default(0)
   effectiveWorkingMinutes Int              @default(0)
+  totalOvertimeMinutes    Int              @default(0)
   sheetsSyncedAt          DateTime?
   sheetsRowIndex          Int?
   createdAt               DateTime         @default(now())
@@ -263,6 +269,7 @@ model Attendance {
 
   user                    User             @relation(fields: [userId], references: [id], onDelete: Cascade)
   breaks                  Break[]
+  overtimeSessions        OvertimeSession[]
 
   @@unique([userId, date])
   @@index([userId])
@@ -276,6 +283,7 @@ model Break {
   startTime       DateTime
   endTime         DateTime?
   durationMinutes Int        @default(0)
+  breakType       String     @default("REGULAR")
   createdAt       DateTime   @default(now())
   updatedAt       DateTime   @updatedAt
 
@@ -283,6 +291,73 @@ model Break {
 
   @@index([attendanceId])
   @@map("breaks")
+}
+
+model OvertimeSession {
+  id              String     @id @default(uuid())
+  attendanceId    String
+  userId          String
+  date            String     // Format: YYYY-MM-DD
+  startTime       DateTime
+  endTime         DateTime?
+  durationMinutes Int        @default(0)
+  reason          String?
+  taskId          String?
+  taskTitle       String?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  attendance      Attendance @relation(fields: [attendanceId], references: [id], onDelete: Cascade)
+  user            User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([attendanceId])
+  @@index([userId])
+  @@index([date])
+  @@map("overtime_sessions")
+}
+
+model EodReport {
+  id                  String   @id @default(uuid())
+  userId              String
+  userName            String
+  userEmail           String
+  date                String   // Format: YYYY-MM-DD
+  totalWorkingMinutes Int      @default(0)
+  totalBreakMinutes   Int      @default(0)
+  completedTasks      Json     @default("[]")
+  inProgressTasks     Json     @default("[]")
+  summaryNote         String?
+  blockers            String?
+  tomorrowTask        String?
+  submittedAt         DateTime @default(now())
+
+  user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, date])
+  @@index([userId])
+  @@index([date])
+  @@map("eod_reports")
+}
+
+model TaskTimeLog {
+  id              String   @id @default(uuid())
+  taskId          String
+  taskTitle       String
+  projectId       String   @default("")
+  projectName     String   @default("General Project")
+  userId          String
+  userName        String?
+  date            String   // Format: YYYY-MM-DD
+  durationMinutes Int      @default(1)
+  notes           String?
+  createdAt       DateTime @default(now())
+
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([date])
+  @@index([taskId])
+  @@map("task_time_logs")
 }
 
 model Milestone {

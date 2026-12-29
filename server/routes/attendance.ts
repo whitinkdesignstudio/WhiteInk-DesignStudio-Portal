@@ -15,11 +15,12 @@ attendanceRouter.use((req: AuthenticatedRequest, res: Response, next) => {
 });
 
 // POST /clock-in - Clock in for the current user
-attendanceRouter.post('/clock-in', (req: AuthenticatedRequest, res: Response) => {
+attendanceRouter.post('/clock-in', async (req: AuthenticatedRequest, res: Response) => {
   try {
     const userId = req.user!.id;
     const { timestamp, clockInReason } = req.body || {};
-    const attendance = db.clockIn(userId, timestamp, clockInReason);
+    const attendance = db.runDeferredPersistence(() => db.clockIn(userId, timestamp, clockInReason));
+    await db.persistAttendanceToDb(attendance.id);
     // Background Google Sheets sync (non-blocking)
     syncAttendanceToSheet(attendance.id).catch((err) => console.warn('[SHEETS] Sync on clock-in skipped/failed:', err?.message));
     return res.status(200).json({
@@ -32,11 +33,12 @@ attendanceRouter.post('/clock-in', (req: AuthenticatedRequest, res: Response) =>
 });
 
 // POST /clock-out - Clock out for the current user
-attendanceRouter.post('/clock-out', (req: AuthenticatedRequest, res: Response) => {
+attendanceRouter.post('/clock-out', async (req: AuthenticatedRequest, res: Response) => {
   try {
     const userId = req.user!.id;
     const { timestamp, earlyClockOutReason, clockOutReason, tomorrowTask } = req.body || {};
-    const attendance = db.clockOut(userId, timestamp, earlyClockOutReason, clockOutReason, tomorrowTask);
+    const attendance = db.runDeferredPersistence(() => db.clockOut(userId, timestamp, earlyClockOutReason, clockOutReason, tomorrowTask));
+    await db.persistAttendanceToDb(attendance.id);
     // Background Google Sheets sync (non-blocking)
     syncAttendanceToSheet(attendance.id).catch((err) => console.warn('[SHEETS] Sync on clock-out skipped/failed:', err?.message));
     return res.status(200).json({
@@ -49,11 +51,12 @@ attendanceRouter.post('/clock-out', (req: AuthenticatedRequest, res: Response) =
 });
 
 // POST /break/start - Start a break
-attendanceRouter.post('/break/start', (req: AuthenticatedRequest, res: Response) => {
+attendanceRouter.post('/break/start', async (req: AuthenticatedRequest, res: Response) => {
   try {
     const userId = req.user!.id;
     const { timestamp, breakType } = req.body || {};
-    const attendance = db.startBreak(userId, timestamp, breakType);
+    const attendance = db.runDeferredPersistence(() => db.startBreak(userId, timestamp, breakType));
+    await db.persistAttendanceToDb(attendance.id);
     return res.status(200).json({
       message: 'Break started.',
       attendance,
@@ -64,11 +67,12 @@ attendanceRouter.post('/break/start', (req: AuthenticatedRequest, res: Response)
 });
 
 // POST /break/end - End active break
-attendanceRouter.post('/break/end', (req: AuthenticatedRequest, res: Response) => {
+attendanceRouter.post('/break/end', async (req: AuthenticatedRequest, res: Response) => {
   try {
     const userId = req.user!.id;
     const { timestamp } = req.body || {};
-    const attendance = db.endBreak(userId, timestamp);
+    const attendance = db.runDeferredPersistence(() => db.endBreak(userId, timestamp));
+    await db.persistAttendanceToDb(attendance.id);
     // Background Google Sheets sync (non-blocking)
     syncAttendanceToSheet(attendance.id).catch((err) => console.warn('[SHEETS] Sync on break-end skipped/failed:', err?.message));
     return res.status(200).json({
@@ -81,14 +85,17 @@ attendanceRouter.post('/break/end', (req: AuthenticatedRequest, res: Response) =
 });
 
 // POST /overtime/start - Start an overtime / work from home session
-attendanceRouter.post('/overtime/start', (req: AuthenticatedRequest, res: Response) => {
+attendanceRouter.post('/overtime/start', async (req: AuthenticatedRequest, res: Response) => {
   try {
     const userId = req.user!.id;
     const { reason, taskId, taskTitle, timestamp } = req.body || {};
     if (!reason || !reason.trim()) {
       return res.status(400).json({ message: 'A note or reason is required to start an overtime session.' });
     }
-    const attendance = db.startOvertime(userId, { reason: reason.trim(), taskId, taskTitle, timestamp });
+    const attendance = db.runDeferredPersistence(() =>
+      db.startOvertime(userId, { reason: reason.trim(), taskId, taskTitle, timestamp })
+    );
+    await db.persistAttendanceToDb(attendance.id);
     // Background Google Sheets sync (non-blocking)
     syncAttendanceToSheet(attendance.id).catch((err) => console.warn('[SHEETS] Sync on overtime-start skipped/failed:', err?.message));
     return res.status(200).json({
@@ -101,14 +108,18 @@ attendanceRouter.post('/overtime/start', (req: AuthenticatedRequest, res: Respon
 });
 
 // POST /overtime/end - End active overtime / work from home session
-attendanceRouter.post('/overtime/end', (req: AuthenticatedRequest, res: Response) => {
+attendanceRouter.post('/overtime/end', async (req: AuthenticatedRequest, res: Response) => {
   try {
     const userId = req.user!.id;
     const { reason, timestamp } = req.body || {};
     if (!reason || !reason.trim()) {
       return res.status(400).json({ message: 'A work summary note is required to finish overtime.' });
     }
-    const attendance = db.endOvertime(userId, { reason: reason.trim(), timestamp });
+    const attendance = db.runDeferredPersistence(() =>
+      db.endOvertime(userId, { reason: reason.trim(), timestamp })
+    );
+    await db.persistAttendanceToDb(attendance.id);
+    await db.persistTaskTimeLogsForUserDate(userId, attendance.date);
     // Background Google Sheets sync (non-blocking)
     syncAttendanceToSheet(attendance.id).catch((err) => console.warn('[SHEETS] Sync on overtime-end skipped/failed:', err?.message));
     return res.status(200).json({
@@ -121,7 +132,7 @@ attendanceRouter.post('/overtime/end', (req: AuthenticatedRequest, res: Response
 });
 
 // POST /overtime/manual - Log manual / past overtime hours
-attendanceRouter.post('/overtime/manual', (req: AuthenticatedRequest, res: Response) => {
+attendanceRouter.post('/overtime/manual', async (req: AuthenticatedRequest, res: Response) => {
   try {
     const userId = req.user!.id;
     const { durationMinutes, reason, taskId, taskTitle, date } = req.body || {};
@@ -131,13 +142,17 @@ attendanceRouter.post('/overtime/manual', (req: AuthenticatedRequest, res: Respo
     if (!reason || !reason.trim()) {
       return res.status(400).json({ message: 'A brief reason / task note is required for overtime tracking.' });
     }
-    const attendance = db.logManualOvertime(userId, {
-      durationMinutes: Number(durationMinutes),
-      reason,
-      taskId,
-      taskTitle,
-      date,
-    });
+    const attendance = db.runDeferredPersistence(() =>
+      db.logManualOvertime(userId, {
+        durationMinutes: Number(durationMinutes),
+        reason,
+        taskId,
+        taskTitle,
+        date,
+      })
+    );
+    await db.persistAttendanceToDb(attendance.id);
+    await db.persistTaskTimeLogsForUserDate(userId, attendance.date);
     // Background Google Sheets sync (non-blocking)
     syncAttendanceToSheet(attendance.id).catch((err) => console.warn('[SHEETS] Sync on manual-overtime skipped/failed:', err?.message));
     return res.status(201).json({
@@ -285,14 +300,15 @@ attendanceRouter.get('/:id', (req: AuthenticatedRequest, res: Response) => {
 });
 
 // PUT /:id - Admin adjust attendance record
-attendanceRouter.put('/:id', requireRoles(['SUPER_ADMIN', 'ADMIN']), (req: AuthenticatedRequest, res: Response) => {
+attendanceRouter.put('/:id', requireRoles(['SUPER_ADMIN', 'ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const id = req.params.id;
     const updates = req.body;
-    const updated = db.adminUpdateAttendance(id, updates, req.user!.id);
+    const updated = db.runDeferredPersistence(() => db.adminUpdateAttendance(id, updates, req.user!.id));
     if (!updated) {
       return res.status(404).json({ message: 'Attendance record not found.' });
     }
+    await db.persistAttendanceToDb(updated.id);
     // Background Google Sheets sync (non-blocking)
     syncAttendanceToSheet(updated.id).catch((err) => console.warn('[SHEETS] Sync on admin update skipped/failed:', err?.message));
     return res.status(200).json({ message: 'Attendance record updated.', attendance: updated });
@@ -302,23 +318,26 @@ attendanceRouter.put('/:id', requireRoles(['SUPER_ADMIN', 'ADMIN']), (req: Authe
 });
 
 // POST /admin-create - Admin manually create attendance record
-attendanceRouter.post('/admin-create', requireRoles(['SUPER_ADMIN', 'ADMIN']), (req: AuthenticatedRequest, res: Response) => {
+attendanceRouter.post('/admin-create', requireRoles(['SUPER_ADMIN', 'ADMIN']), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { userId, date, clockIn, clockOut, status, totalWorkingMinutes, totalBreakMinutes, effectiveWorkingMinutes } = req.body;
     if (!userId || !date) {
       return res.status(400).json({ message: 'userId and date are required.' });
     }
 
-    const created = db.adminCreateAttendance({
-      userId,
-      date,
-      clockIn: clockIn || null,
-      clockOut: clockOut || null,
-      status: status || 'PRESENT',
-      totalWorkingMinutes: totalWorkingMinutes || 0,
-      totalBreakMinutes: totalBreakMinutes || 0,
-      effectiveWorkingMinutes: effectiveWorkingMinutes || 0,
-    }, req.user!.id);
+    const created = db.runDeferredPersistence(() =>
+      db.adminCreateAttendance({
+        userId,
+        date,
+        clockIn: clockIn || null,
+        clockOut: clockOut || null,
+        status: status || 'PRESENT',
+        totalWorkingMinutes: totalWorkingMinutes || 0,
+        totalBreakMinutes: totalBreakMinutes || 0,
+        effectiveWorkingMinutes: effectiveWorkingMinutes || 0,
+      }, req.user!.id)
+    );
+    await db.persistAttendanceToDb(created.id);
 
     // Background Google Sheets sync (non-blocking)
     syncAttendanceToSheet(created.id).catch((err) => console.warn('[SHEETS] Sync on admin create skipped/failed:', err?.message));
@@ -331,19 +350,22 @@ attendanceRouter.post('/admin-create', requireRoles(['SUPER_ADMIN', 'ADMIN']), (
 // --- EOD REPORT ENDPOINTS ---
 
 // POST /eod - Submit EOD Report for current user
-attendanceRouter.post('/eod', (req: AuthenticatedRequest, res: Response) => {
+attendanceRouter.post('/eod', async (req: AuthenticatedRequest, res: Response) => {
   try {
     const userId = req.user!.id;
     const { date, summaryNote, blockers, completedTasks, inProgressTasks, tomorrowTask } = req.body || {};
-    const report = db.submitEodReport({
-      userId,
-      date,
-      summaryNote,
-      blockers,
-      completedTasks,
-      inProgressTasks,
-      tomorrowTask,
-    });
+    const report = db.runDeferredPersistence(() =>
+      db.submitEodReport({
+        userId,
+        date,
+        summaryNote,
+        blockers,
+        completedTasks,
+        inProgressTasks,
+        tomorrowTask,
+      })
+    );
+    await db.persistEodReportToDb(report.id);
     return res.status(200).json({
       message: 'End of Day report submitted successfully.',
       report,

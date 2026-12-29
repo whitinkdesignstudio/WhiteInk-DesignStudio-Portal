@@ -692,6 +692,7 @@ export interface EodReport {
   inProgressTasks: EodTaskReportItem[];
   summaryNote?: string | null;
   blockers?: string | null;
+  tomorrowTask?: string | null;
   submittedAt: string;
   user?: User;
 }
