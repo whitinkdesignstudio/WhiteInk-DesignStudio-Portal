@@ -4,7 +4,6 @@ import { api } from '../services/api';
 import { ClockActionCard } from '../components/attendance/ClockActionCard';
 import { AttendanceHistoryTable } from '../components/attendance/AttendanceHistoryTable';
 import { TeamAttendanceView } from '../components/attendance/TeamAttendanceView';
-import { AttendanceOverviewChart } from '../components/attendance/AttendanceOverviewChart';
 import { EodReportsViewerModal } from '../components/attendance/EodReportsViewerModal';
 import {
   Clock,
@@ -31,6 +30,7 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ currentUser }) =
   const [historyRecords, setHistoryRecords] = useState<Attendance[]>([]);
   const [stats, setStats] = useState<AttendanceStats | null>(null);
   const [teamMembers, setTeamMembers] = useState<User[]>([]);
+  const [teamLeavesToday, setTeamLeavesToday] = useState<{ id: string; userId: string; userName: string; leaveType: string }[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [showEodViewer, setShowEodViewer] = useState(false);
@@ -51,6 +51,13 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ currentUser }) =
 
       const statsRes = await api.getAttendanceStats();
       setStats(statsRes);
+
+      try {
+        const leavesRes = await api.getTeamLeavesToday();
+        setTeamLeavesToday(leavesRes.leaves || []);
+      } catch {
+        // Non-critical
+      }
 
       if (isAdminOrSuperAdmin) {
         const users = await api.getUsers();
@@ -165,13 +172,29 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({ currentUser }) =
       {/* TAB CONTENT: CLOCK IN / OVERVIEW */}
       {activeTab === 'punch' && (
         <div className="space-y-6">
+          {teamLeavesToday.length > 0 && (
+            <div className="p-4 rounded-2xl bg-[#FAF4EC] border border-[#EDE3D4] flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#1C1917] shrink-0">
+                <Calendar className="h-4 w-4 text-[#BA954F]" />
+                <span>On Leave Today:</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {teamLeavesToday.map((l) => (
+                  <span
+                    key={l.id}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-white text-[#1C1917] border border-[#EDE7DD] shadow-2xs"
+                  >
+                    <span>{l.userName}</span>
+                    <span className="text-[10px] font-bold text-[#BA954F] uppercase">({l.leaveType})</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
           <ClockActionCard
             attendance={todayAttendance}
             onAttendanceChange={fetchAttendanceData}
           />
-
-          {/* Analytics Snapshot Strip */}
-          <AttendanceOverviewChart stats={stats} />
 
           {/* Quick Recent Activity preview */}
         </div>

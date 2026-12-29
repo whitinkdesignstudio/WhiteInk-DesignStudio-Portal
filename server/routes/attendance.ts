@@ -149,6 +149,27 @@ attendanceRouter.post('/overtime/manual', (req: AuthenticatedRequest, res: Respo
   }
 });
 
+// GET /team-leaves-today - Get approved leaves for today visible to all team members
+attendanceRouter.get('/team-leaves-today', (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    const today = getTodayDateString();
+    const approvedLeaves = db.getLeaves({ status: 'APPROVED' }).filter((l) => {
+      return l.startDate <= today && l.endDate >= today;
+    });
+    const leaves = approvedLeaves.map((l) => ({
+      id: l.id,
+      userId: l.userId,
+      userName: l.user?.name || 'Team Member',
+      leaveType: l.leaveType,
+      startDate: l.startDate,
+      endDate: l.endDate,
+    }));
+    return res.status(200).json({ leaves });
+  } catch (err: any) {
+    return res.status(500).json({ message: err.message || 'Failed to fetch today leaves.' });
+  }
+});
+
 // GET /today - Today's attendance status and active state for current user
 attendanceRouter.get('/today', (req: AuthenticatedRequest, res: Response) => {
   try {

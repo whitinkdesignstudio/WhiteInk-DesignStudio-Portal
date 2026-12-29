@@ -304,6 +304,7 @@ export interface Break {
   startTime: string;
   endTime?: string | null;
   durationMinutes: number;
+  breakType?: 'LUNCH' | 'REGULAR';
   createdAt: string;
   updatedAt: string;
 }

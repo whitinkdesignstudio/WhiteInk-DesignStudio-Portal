@@ -1981,7 +1981,7 @@ class DatabaseService {
         const ongoingBreakMins = Math.max(0, Math.floor((now.getTime() - breakStart.getTime()) / 60000));
         liveBreakMinutes += ongoingBreakMins;
       }
-      liveWorkingMinutes = Math.max(0, totalElapsed - liveBreakMinutes);
+      liveWorkingMinutes = totalElapsed;
     }
 
     let totalOvertimeMinutes = overtimeSessions.reduce((sum, s) => sum + (s.durationMinutes || 0), 0);
@@ -2021,6 +2021,8 @@ class DatabaseService {
 
   public getAttendances(filters?: { userId?: string; date?: string; startDate?: string; endDate?: string; status?: AttendanceStatus }) {
     this.autoCloseExpiredLunchBreaks();
+    this.autoClockOutMissedShifts();
+    this.autoCloseMissedOvertimeSessions();
     let result = [...this.data.attendances];
     if (!filters) return result.map((a) => this.getAttendanceWithDetails(a));
 
@@ -2042,51 +2044,173 @@ class DatabaseService {
 
   public getTodayAttendance(userId: string, dateStr: string = getTodayDateString()): AttendanceWithDetails | null {
     this.autoCloseExpiredLunchBreaks();
+    this.autoClockOutMissedShifts();
+    this.autoCloseMissedOvertimeSessions();
     const record = this.data.attendances.find((a) => a.userId === userId && a.date === dateStr);
     if (!record) return null;
     return this.getAttendanceWithDetails(record);
   }
 
   /**
-   * Automatically ends any active LUNCH break that has been running for 30+ minutes,
-   * setting its endTime to exactly startTime + 30 minutes (durationMinutes = 30).
+   * Automatically ends open Lunch breaks at 2:45 PM (14:45) and open Tea breaks at 5:20 PM (17:20)
+   * studio time if the user forgot to end them (or any open break from a previous day).
    */
   public autoCloseExpiredLunchBreaks(): number {
-    const LUNCH_MAX_MS = 30 * 60 * 1000;
-    const nowMs = Date.now();
+    const LUNCH_END_MINS = 14 * 60 + 45; // 2:45 PM
+    const TEA_END_MINS = 17 * 60 + 20;   // 5:20 PM
+    const now = new Date();
+    const todayStr = getTodayDateString(now);
+    const currentStudioMins = getStudioMinutesOfDay(now);
     let closedCount = 0;
 
     for (const brk of this.data.breaks) {
-      if (brk.endTime || brk.breakType !== 'LUNCH') continue;
-      const startMs = new Date(brk.startTime).getTime();
-      if (isNaN(startMs) || nowMs - startMs < LUNCH_MAX_MS) continue;
+      if (brk.endTime) continue;
+      const record = this.data.attendances.find((a) => a.id === brk.attendanceId);
+      if (!record) continue;
 
-      const endIso = new Date(startMs + LUNCH_MAX_MS).toISOString();
+      const isLunch = brk.breakType === 'LUNCH';
+      const cutoffMins = isLunch ? LUNCH_END_MINS : TEA_END_MINS;
+      const cutoffTimeStr = isLunch ? '14:45:00' : '17:20:00';
+
+      const isPastDay = record.date < todayStr;
+      const isTodayPastCutoff = record.date === todayStr && currentStudioMins >= cutoffMins;
+      if (!isPastDay && !isTodayPastCutoff) continue;
+
+      const startMs = new Date(brk.startTime).getTime();
+      const cutoffDate = new Date(`${record.date}T${cutoffTimeStr}+05:30`);
+      if (isNaN(startMs) || isNaN(cutoffDate.getTime())) continue;
+
+      // Only auto-close at cutoff if break started before cutoff
+      if (startMs >= cutoffDate.getTime() && !isPastDay) continue;
+
+      const endMs = Math.max(startMs, cutoffDate.getTime());
+      const endIso = new Date(endMs).toISOString();
+      const durationMinutes = Math.max(0, Math.floor((endMs - startMs) / 60000));
+
       brk.endTime = endIso;
-      brk.durationMinutes = 30;
+      brk.durationMinutes = durationMinutes;
       brk.updatedAt = new Date().toISOString();
       closedCount++;
 
-      const record = this.data.attendances.find((a) => a.id === brk.attendanceId);
-      if (record) {
-        const breaks = this.getBreaksForAttendance(record.id);
-        record.totalBreakMinutes = breaks.reduce((sum, b) => sum + (b.durationMinutes || 0), 0);
-        record.updatedAt = new Date().toISOString();
+      const breaks = this.getBreaksForAttendance(record.id);
+      record.totalBreakMinutes = breaks.reduce((sum, b) => sum + (b.durationMinutes || 0), 0);
+      record.updatedAt = new Date().toISOString();
+
+      if (prisma && this.isPrismaActive) {
+        prisma.break
+          .update({
+            where: { id: brk.id },
+            data: { endTime: new Date(endIso), durationMinutes },
+          })
+          .catch((err) => {
+            console.error('[DB] Failed to auto-close break in Prisma:', err?.message || err);
+          });
+        prisma.attendance
+          .update({
+            where: { id: record.id },
+            data: { totalBreakMinutes: record.totalBreakMinutes },
+          })
+          .catch((err) => {
+            console.error('[DB] Failed to update totalBreakMinutes in Prisma:', err?.message || err);
+          });
+      }
+    }
+
+    return closedCount;
+  }
+
+  /**
+   * Automatically clocks out any open shift at 10:00 PM (22:00) studio time
+   * when a user forgets to clock out, marking it as "Forgot to Clock Out".
+   */
+  public autoClockOutMissedShifts(): number {
+    const AUTO_CLOCK_OUT_MINS = 22 * 60; // 10:00 PM
+    const MISSED_REASON = 'Forgot to Clock Out';
+    const now = new Date();
+    const todayStr = getTodayDateString(now);
+    const currentStudioMins = getStudioMinutesOfDay(now);
+    let closedCount = 0;
+
+    for (const record of this.data.attendances) {
+      if (!record.clockIn || record.clockOut) continue;
+
+      const isPastDay = record.date < todayStr;
+      const isTodayPastTenPm = record.date === todayStr && currentStudioMins >= AUTO_CLOCK_OUT_MINS;
+      if (!isPastDay && !isTodayPastTenPm) continue;
+
+      const inTime = new Date(record.clockIn).getTime();
+      let autoOutDate = new Date(`${record.date}T22:00:00+05:30`);
+      if (isNaN(autoOutDate.getTime())) continue;
+
+      if (inTime >= autoOutDate.getTime()) {
+        if (!isPastDay) continue; // Don't auto-close same-day shifts started at/after 10 PM
+        autoOutDate = new Date(`${record.date}T23:59:00+05:30`);
+        if (inTime >= autoOutDate.getTime()) {
+          autoOutDate = new Date(inTime);
+        }
+      }
+
+      const clockOutIso = autoOutDate.toISOString();
+      const outTime = autoOutDate.getTime();
+
+      // Close any active break on this attendance record
+      const activeBreak = this.data.breaks.find((b) => b.attendanceId === record.id && !b.endTime);
+      if (activeBreak) {
+        const bStart = new Date(activeBreak.startTime).getTime();
+        const bEnd = Math.max(bStart, outTime);
+        const bEndIso = new Date(bEnd).toISOString();
+        activeBreak.endTime = bEndIso;
+        activeBreak.durationMinutes = Math.max(0, Math.floor((bEnd - bStart) / 60000));
+        activeBreak.updatedAt = new Date().toISOString();
 
         if (prisma && this.isPrismaActive) {
           prisma.break
             .update({
-              where: { id: brk.id },
-              data: { endTime: new Date(endIso), durationMinutes: 30 },
+              where: { id: activeBreak.id },
+              data: {
+                endTime: new Date(bEndIso),
+                durationMinutes: activeBreak.durationMinutes,
+              },
             })
-            .catch(() => {});
-          prisma.attendance
-            .update({
-              where: { id: record.id },
-              data: { totalBreakMinutes: record.totalBreakMinutes },
-            })
-            .catch(() => {});
+            .catch((err) => {
+              console.error('[DB] Failed to close break during auto clock-out:', err?.message || err);
+            });
         }
+      }
+
+      const breaks = this.getBreaksForAttendance(record.id);
+      const totalBreakMinutes = breaks.reduce((sum, b) => sum + (b.durationMinutes || 0), 0);
+      const totalWorkingMinutes = Math.max(0, Math.floor((outTime - inTime) / 60000));
+      const effectiveWorkingMinutes = totalWorkingMinutes;
+
+      const status = record.status;
+
+      record.clockOut = clockOutIso;
+      record.earlyClockOutReason = MISSED_REASON;
+      record.clockOutReason = MISSED_REASON;
+      record.totalBreakMinutes = totalBreakMinutes;
+      record.totalWorkingMinutes = totalWorkingMinutes;
+      record.effectiveWorkingMinutes = effectiveWorkingMinutes;
+      record.status = status;
+      record.updatedAt = new Date().toISOString();
+      closedCount++;
+
+      if (prisma && this.isPrismaActive) {
+        prisma.attendance
+          .update({
+            where: { id: record.id },
+            data: {
+              clockOut: new Date(clockOutIso),
+              earlyClockOutReason: MISSED_REASON,
+              totalBreakMinutes,
+              totalWorkingMinutes,
+              effectiveWorkingMinutes,
+              status,
+            },
+          })
+          .catch((err) => {
+            console.error('[DB] Failed to persist auto clock-out to Prisma:', err?.message || err);
+          });
       }
     }
 
@@ -2094,6 +2218,7 @@ class DatabaseService {
   }
 
   public clockIn(userId: string, customTimestamp?: string, clockInReason?: string): AttendanceWithDetails {
+    this.autoCloseMissedOvertimeSessions();
     const now = customTimestamp ? new Date(customTimestamp) : new Date();
     const today = getTodayDateString(now);
 
@@ -2106,12 +2231,17 @@ class DatabaseService {
     const graceMinutes = settings?.lateThresholdMinutes !== undefined ? settings.lateThresholdMinutes : 15;
 
     const [startH, startM] = officeStart.split(':').map((v) => parseInt(v, 10) || 0);
-    const scheduledStartMins = startH * 60 + startM + graceMinutes;
+    const scheduledStartOnlyMins = startH * 60 + startM;
+    const scheduledStartMins = scheduledStartOnlyMins + graceMinutes;
     const actualClockInMins = getStudioMinutesOfDay(now);
+    const isAfterLunch = scheduledStartOnlyMins < 14 * 60 && actualClockInMins > 14 * 60;
     const isLate = actualClockInMins > scheduledStartMins;
-    const initialStatus: AttendanceStatus = isLate ? 'LATE' : 'PRESENT';
+    const initialStatus: AttendanceStatus = isAfterLunch ? 'HALF_DAY' : isLate ? 'LATE' : 'PRESENT';
 
     const cleanReason = (clockInReason || '').trim() || null;
+    if (actualClockInMins > scheduledStartOnlyMins && !cleanReason) {
+      throw new Error('You are clocking in after your allocated start time. Please provide a reason.');
+    }
 
     if (record) {
       if (!record.clockIn) {
@@ -2187,12 +2317,16 @@ class DatabaseService {
 
     const settings = this.getSettings();
     const override = this.getScheduleOverrideByUserId(userId);
+    const officeStart = override?.customStartTime || settings?.officeStartTime || '09:00';
     const officeEnd = override?.customEndTime || settings?.officeEndTime || '18:00';
 
+    const [startH, startM] = officeStart.split(':').map((v) => parseInt(v, 10) || 0);
+    const scheduledStartOnlyMins = startH * 60 + startM;
     const [endH, endM] = officeEnd.split(':').map((v) => parseInt(v, 10) || 0);
     const scheduledEndMins = endH * 60 + endM;
     const actualClockOutMins = getStudioMinutesOfDay(now);
     const isEarly = actualClockOutMins < scheduledEndMins;
+    const isLateOut = actualClockOutMins > scheduledEndMins;
 
     const trimmedReason = (earlyClockOutReason || clockOutReason || '').trim();
     if (isEarly && !trimmedReason) {
@@ -2200,6 +2334,9 @@ class DatabaseService {
       const displayHour = endH % 12 === 0 ? 12 : endH % 12;
       const displayMin = String(endM).padStart(2, '0');
       throw new Error(`You are clocking out before your regular working time (${displayHour}:${displayMin} ${period}). Please provide a reason.`);
+    }
+    if (isLateOut && !trimmedReason) {
+      throw new Error('You are clocking out after your allocated shift end time. Please provide a reason.');
     }
 
     const finalReason = trimmedReason || null;
@@ -2231,11 +2368,12 @@ class DatabaseService {
 
     const inTime = new Date(record.clockIn).getTime();
     const outTime = now.getTime();
-    const totalWorkingMinutes = Math.max(0, Math.floor((outTime - inTime) / 60000) - totalBreakMinutes);
+    const totalWorkingMinutes = Math.max(0, Math.floor((outTime - inTime) / 60000));
     const effectiveWorkingMinutes = totalWorkingMinutes;
 
     let status = record.status;
-    if (totalWorkingMinutes < 240 && status !== 'ON_LEAVE') {
+    // Half-day if clocking out before lunch (1:15 PM) on a morning shift
+    if (scheduledStartOnlyMins < 13 * 60 + 15 && actualClockOutMins < 13 * 60 + 15 && status !== 'ON_LEAVE') {
       status = 'HALF_DAY';
     }
 
@@ -2307,6 +2445,25 @@ class DatabaseService {
     const activeBreak = this.data.breaks.find((b) => b.attendanceId === record.id && !b.endTime);
     if (activeBreak) {
       throw new Error('You already have an active break in progress.');
+    }
+
+    const existingBreaks = this.getBreaksForAttendance(record.id);
+    if (existingBreaks.length >= 2) {
+      throw new Error('You can only take a maximum of 2 breaks per day (1 Lunch Break and 1 Tea Break).');
+    }
+
+    const requestedType = breakType === 'LUNCH' ? 'LUNCH' : 'REGULAR';
+    if (requestedType === 'LUNCH' && existingBreaks.some((b) => b.breakType === 'LUNCH')) {
+      throw new Error('You have already taken your Lunch Break for today.');
+    }
+    if (requestedType === 'REGULAR') {
+      if (existingBreaks.some((b) => b.breakType !== 'LUNCH')) {
+        throw new Error('You have already taken your Tea Break for today.');
+      }
+      const nowMins = getStudioMinutesOfDay(now);
+      if (nowMins < 17 * 60 || nowMins > 17 * 60 + 15) {
+        throw new Error('Tea Break can only be started between 5:00 PM and 5:15 PM.');
+      }
     }
 
     const newBreak: BreakRecord = {
@@ -2386,8 +2543,19 @@ class DatabaseService {
   }
 
   public startOvertime(userId: string, data?: { reason?: string; taskId?: string; taskTitle?: string; timestamp?: string }): AttendanceWithDetails {
+    this.autoCloseMissedOvertimeSessions();
     const now = data?.timestamp ? new Date(data.timestamp) : new Date();
     const today = getTodayDateString(now);
+
+    const settings = this.getSettings();
+    const override = this.getScheduleOverrideByUserId(userId);
+    const officeEnd = override?.customEndTime || settings?.officeEndTime || '18:00';
+    const [endH, endM] = officeEnd.split(':').map((v) => parseInt(v, 10) || 0);
+    const scheduledEndMins = endH * 60 + endM;
+    const currentStudioMins = getStudioMinutesOfDay(now);
+    if (currentStudioMins < scheduledEndMins) {
+      throw new Error(`Overtime can only be started after your allocated shift end time (${officeEnd}).`);
+    }
 
     if (!this.data.overtimeSessions) this.data.overtimeSessions = [];
 
@@ -2507,9 +2675,21 @@ class DatabaseService {
   }
 
   public logManualOvertime(userId: string, data: { durationMinutes: number; reason: string; taskId?: string; taskTitle?: string; date?: string }): AttendanceWithDetails {
+    this.autoCloseMissedOvertimeSessions();
     const today = data.date || getTodayDateString();
     const duration = Math.max(1, Number(data.durationMinutes) || 0);
     const now = new Date();
+
+    if (!data.date || data.date === getTodayDateString(now)) {
+      const settings = this.getSettings();
+      const override = this.getScheduleOverrideByUserId(userId);
+      const officeEnd = override?.customEndTime || settings?.officeEndTime || '18:00';
+      const [endH, endM] = officeEnd.split(':').map((v) => parseInt(v, 10) || 0);
+      const scheduledEndMins = endH * 60 + endM;
+      if (getStudioMinutesOfDay(now) < scheduledEndMins) {
+        throw new Error(`Overtime can only be logged after your allocated shift end time (${officeEnd}).`);
+      }
+    }
 
     if (!this.data.overtimeSessions) this.data.overtimeSessions = [];
 
@@ -2586,6 +2766,68 @@ class DatabaseService {
     });
 
     return this.getAttendanceWithDetails(record);
+  }
+
+  /**
+   * Automatically ends any open overtime session from a previous day once the
+   * user's next-day allocated start time (e.g. 9:00 AM) has been reached.
+   */
+  public autoCloseMissedOvertimeSessions(): number {
+    if (!this.data.overtimeSessions || this.data.overtimeSessions.length === 0) return 0;
+    const now = new Date();
+    const todayStr = getTodayDateString(now);
+    const currentStudioMins = getStudioMinutesOfDay(now);
+    const settings = this.getSettings();
+    let closedCount = 0;
+
+    for (const session of this.data.overtimeSessions) {
+      if (session.endTime) continue;
+      if (session.date >= todayStr) continue;
+
+      const override = this.getScheduleOverrideByUserId(session.userId);
+      const officeStart = override?.customStartTime || settings?.officeStartTime || '09:00';
+      const [startH, startM] = officeStart.split(':').map((v) => parseInt(v, 10) || 0);
+      const scheduledStartMins = startH * 60 + startM;
+
+      if (currentStudioMins < scheduledStartMins) continue;
+
+      const hh = String(startH).padStart(2, '0');
+      const mm = String(startM).padStart(2, '0');
+      const cutoffDate = new Date(`${todayStr}T${hh}:${mm}:00+05:30`);
+      const startMs = new Date(session.startTime).getTime();
+      const endMs = Math.max(startMs, isNaN(cutoffDate.getTime()) ? now.getTime() : cutoffDate.getTime());
+      const endIso = new Date(endMs).toISOString();
+      const duration = Math.max(1, Math.floor((endMs - startMs) / 60000));
+
+      session.endTime = endIso;
+      session.durationMinutes = duration;
+      session.reason = `${session.reason || 'Overtime'} (Auto-closed at ${officeStart})`;
+      session.updatedAt = endIso;
+      closedCount++;
+
+      const record = this.data.attendances.find((a) => a.id === session.attendanceId);
+      if (record) {
+        const sessions = this.getOvertimeSessionsForAttendance(record.id);
+        const totalOvertime = sessions.reduce((sum, s) => sum + (s.durationMinutes || 0), 0);
+        record.totalOvertimeMinutes = totalOvertime;
+        record.effectiveWorkingMinutes = (record.totalWorkingMinutes || 0) + totalOvertime;
+        record.updatedAt = endIso;
+      }
+
+      if (session.taskId) {
+        try {
+          this.logTaskTime({
+            taskId: session.taskId,
+            userId: session.userId,
+            durationMinutes: duration,
+            notes: session.reason,
+            date: session.date,
+          });
+        } catch {}
+      }
+    }
+
+    return closedCount;
   }
 
   public getAttendanceStats(dateStr: string = getTodayDateString()) {

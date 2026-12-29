@@ -657,6 +657,18 @@ export const api = {
     return request<{ attendance: Attendance | null }>(`/attendance/today${qs}`);
   },
 
+  getTeamLeavesToday: () =>
+    request<{
+      leaves: {
+        id: string;
+        userId: string;
+        userName: string;
+        leaveType: string;
+        startDate: string;
+        endDate: string;
+      }[];
+    }>('/attendance/team-leaves-today'),
+
   getAttendanceHistory: (params?: {
     userId?: string;
     date?: string;

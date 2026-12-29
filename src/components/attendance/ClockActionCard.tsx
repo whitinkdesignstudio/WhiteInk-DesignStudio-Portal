@@ -107,6 +107,8 @@ export const ClockActionCard: React.FC<ClockActionCardProps> = ({
   const activeBreak = attendance?.breaks?.find((b: Break) => !b.endTime) || null;
   const isOnBreak = !!activeBreak;
   const isLunchBreakActive = isOnBreak && activeBreak?.breakType === 'LUNCH';
+  const hasTakenLunchBreak = attendance?.breaks?.some((b: Break) => b.breakType === 'LUNCH') || false;
+  const hasTakenTeaBreak = attendance?.breaks?.some((b: Break) => b.breakType !== 'LUNCH') || false;
 
   const currentHours = currentTime.getHours();
   const currentMins = currentTime.getMinutes();
@@ -202,15 +204,10 @@ export const ClockActionCard: React.FC<ClockActionCardProps> = ({
     const now = new Date();
     const currentMins = now.getHours() * 60 + now.getMinutes();
     const [startH, startM] = officeStartTime.split(':').map((v) => parseInt(v, 10) || 0);
-    const scheduledStartMins = startH * 60 + startM; // e.g. 09:00 = 540
-    const lateThresholdMins = scheduledStartMins + 15; // 09:15
-    const earlyArrivalThresholdMins = scheduledStartMins - 30; // 08:30
+    const scheduledStartMins = startH * 60 + startM;
 
-    if (currentMins > lateThresholdMins) {
+    if (currentMins > scheduledStartMins) {
       return { isSpecial: true, title: 'Late Arrival Reason' };
-    }
-    if (currentMins < earlyArrivalThresholdMins) {
-      return { isSpecial: true, title: 'Early Arrival Reason' };
     }
     return { isSpecial: false, title: '' };
   };
@@ -329,7 +326,7 @@ export const ClockActionCard: React.FC<ClockActionCardProps> = ({
     setActionError(null);
     try {
       await api.startBreak({ breakType });
-      soundAlerts.playSiren(2.5);
+      soundAlerts.playSweetBreakSound(5);
       onAttendanceChange();
     } catch (err: any) {
       setActionError(err.message || 'Failed to start break.');
@@ -343,7 +340,7 @@ export const ClockActionCard: React.FC<ClockActionCardProps> = ({
     setActionError(null);
     try {
       await api.endBreak();
-      soundAlerts.playSiren(2.5);
+      soundAlerts.playSweetBreakSound(5);
       onAttendanceChange();
     } catch (err: any) {
       setActionError(err.message || 'Failed to end break.');
@@ -823,26 +820,26 @@ export const ClockActionCard: React.FC<ClockActionCardProps> = ({
                   type="button"
                   id="btn-start-lunch-break"
                   onClick={() => handleStartBreak('LUNCH')}
-                  disabled={isProcessing}
-                  className="px-4 py-2 bg-[#BA954F] hover:bg-[#A17B2F] disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-2xs transition-all inline-flex items-center justify-center gap-2 cursor-pointer shrink-0"
+                  disabled={isProcessing || hasTakenLunchBreak}
+                  className="px-4 py-2 bg-[#BA954F] hover:bg-[#A17B2F] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold rounded-xl shadow-2xs transition-all inline-flex items-center justify-center gap-2 cursor-pointer shrink-0"
                 >
                   <UtensilsCrossed className="h-3.5 w-3.5" />
-                  <span>{isProcessing ? 'Starting...' : 'Start Lunch Break'}</span>
+                  <span>{hasTakenLunchBreak ? 'Lunch Break Taken' : isProcessing ? 'Starting...' : 'Start Lunch Break'}</span>
                 </button>
               </div>
 
-              {/* Action Buttons: Short Break & Clock Out */}
+              {/* Action Buttons: Tea Break & Clock Out */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {/* START REGULAR BREAK Button */}
+                {/* START TEA BREAK Button */}
                 <button
                   type="button"
                   id="btn-start-break"
                   onClick={() => handleStartBreak('REGULAR')}
-                  disabled={isProcessing}
-                  className="btn-gold-secondary py-3.5 px-6 text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2.5 cursor-pointer"
+                  disabled={isProcessing || hasTakenTeaBreak}
+                  className="btn-gold-secondary py-3.5 px-6 text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Coffee className="h-4 w-4 text-[#BA954F]" />
-                  <span>{isProcessing ? 'Starting Break...' : 'Start Short Break'}</span>
+                  <span>{hasTakenTeaBreak ? 'Tea Break Taken' : isProcessing ? 'Starting Break...' : 'Start Tea Break'}</span>
                 </button>
 
                 {/* CLOCK OUT Button */}

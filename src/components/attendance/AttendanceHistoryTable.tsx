@@ -318,17 +318,26 @@ export const AttendanceHistoryTable: React.FC<AttendanceHistoryTableProps> = ({
 
                       <td className="py-3.5 px-4 tabular-nums text-neutral-800 whitespace-nowrap">
                         {record.clockOut ? (
-                          <div className="flex items-center gap-1.5">
-                            <span>{formatShortTime(record.clockOut)}</span>
-                            {(record.clockOutReason || record.earlyClockOutReason) && (
-                              <span
-                                title={`Clock-Out Note: "${record.clockOutReason || record.earlyClockOutReason}"`}
-                                className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-[#FDF6E9] text-[#B45309] border border-[#F9E2AF] cursor-help"
-                              >
-                                {record.earlyClockOutReason ? 'Early' : 'Note'}
-                              </span>
-                            )}
-                          </div>
+                          record.earlyClockOutReason === 'Forgot to Clock Out' || record.clockOutReason === 'Forgot to Clock Out' ? (
+                            <span
+                              title={`Auto Clock-Out at ${formatShortTime(record.clockOut)} (Forgot to Clock Out)`}
+                              className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 cursor-help"
+                            >
+                              Forgot to Clock Out
+                            </span>
+                          ) : (
+                            <div className="flex items-center gap-1.5">
+                              <span>{formatShortTime(record.clockOut)}</span>
+                              {(record.clockOutReason || record.earlyClockOutReason) && (
+                                <span
+                                  title={`Clock-Out Note: "${record.clockOutReason || record.earlyClockOutReason}"`}
+                                  className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-[#FDF6E9] text-[#B45309] border border-[#F9E2AF] cursor-help"
+                                >
+                                  {record.earlyClockOutReason ? 'Early' : 'Note'}
+                                </span>
+                              )}
+                            </div>
+                          )
                         ) : record.clockIn ? (
                           <span className="text-[#BA954F] font-semibold">Active Shift</span>
                         ) : (

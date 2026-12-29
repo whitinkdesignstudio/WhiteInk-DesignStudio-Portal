@@ -15,7 +15,7 @@ import {
 interface EodReportModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSuccess: () => void | Promise<void>;
+  onSuccess: (summaryNote?: string) => void | Promise<void>;
   prefillSummary?: DailyActivitySummary | null;
   isMandatory?: boolean;
 }
@@ -94,7 +94,7 @@ export const EodReportModal: React.FC<EodReportModalProps> = ({
         completedTasks,
         inProgressTasks,
       });
-      await onSuccess();
+      await onSuccess(trimmedSummary);
       onClose();
     } catch (err: any) {
       setError(err.message || 'Failed to submit End of Day report.');
@@ -182,32 +182,34 @@ export const EodReportModal: React.FC<EodReportModalProps> = ({
                 </div>
               )}
 
-              {/* In Progress Tasks */}
-              <div className="space-y-2">
-                <h3 className="text-xs font-bold text-[#1C1917] uppercase tracking-wider flex items-center gap-1.5">
-                  <Clock className="h-4 w-4 text-[#BA954F]" />
-                  Pending & In Progress for Tomorrow ({inProgressTasks.length})
-                </h3>
-                <div className="divide-y divide-[#F5EFE6] border border-[#EDE7DD] rounded-2xl overflow-hidden bg-white">
-                  {inProgressTasks.length === 0 ? (
-                    <div className="p-4 text-center text-xs text-[#78716C]">
-                      No pending tasks remaining.
-                    </div>
-                  ) : (
-                    inProgressTasks.map((item) => (
-                      <div key={item.id} className="p-3 flex items-center justify-between gap-3 text-xs">
-                        <div className="min-w-0">
-                          <p className="font-bold text-[#1C1917] truncate">{item.title}</p>
-                          <p className="text-[11px] text-[#78716C]">{item.projectName || 'Task'}</p>
-                        </div>
-                        <span className="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#FAF7F2] text-[#78716C] border border-[#EDE7DD]">
-                          In Progress
-                        </span>
+              {/* In Progress Tasks (hidden during mandatory clock-out so only EOD input is shown) */}
+              {!isMandatory && (
+                <div className="space-y-2">
+                  <h3 className="text-xs font-bold text-[#1C1917] uppercase tracking-wider flex items-center gap-1.5">
+                    <Clock className="h-4 w-4 text-[#BA954F]" />
+                    Pending & In Progress for Tomorrow ({inProgressTasks.length})
+                  </h3>
+                  <div className="divide-y divide-[#F5EFE6] border border-[#EDE7DD] rounded-2xl overflow-hidden bg-white">
+                    {inProgressTasks.length === 0 ? (
+                      <div className="p-4 text-center text-xs text-[#78716C]">
+                        No pending tasks remaining.
                       </div>
-                    ))
-                  )}
+                    ) : (
+                      inProgressTasks.map((item) => (
+                        <div key={item.id} className="p-3 flex items-center justify-between gap-3 text-xs">
+                          <div className="min-w-0">
+                            <p className="font-bold text-[#1C1917] truncate">{item.title}</p>
+                            <p className="text-[11px] text-[#78716C]">{item.projectName || 'Task'}</p>
+                          </div>
+                          <span className="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#FAF7F2] text-[#78716C] border border-[#EDE7DD]">
+                            In Progress
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* End of the Day Summary (Mandatory) */}
               <div className="space-y-2">

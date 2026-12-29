@@ -342,9 +342,11 @@ async function startServer() {
     console.log(`[White Ink Backend API] Server running on http://0.0.0.0:${PORT}`);
     console.log(`[White Ink Backend API] Configured CORS allowed origins: ${allowedOrigins.join(', ')}`);
 
-    // Auto-end lunch breaks that have exceeded 30 minutes
+    // Auto-end breaks (2:45 PM Lunch / 5:20 PM Tea), auto clock-out missed shifts (10:00 PM), and auto-close overtime (next shift start)
     setInterval(() => {
       db.autoCloseExpiredLunchBreaks();
+      db.autoClockOutMissedShifts();
+      db.autoCloseMissedOvertimeSessions();
     }, 60 * 1000);
   });
 }

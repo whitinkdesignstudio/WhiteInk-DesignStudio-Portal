@@ -70,6 +70,18 @@ class SoundAlertService {
   }
 
   /**
+   * Play a gentle, sweet chime for up to `durationSeconds` (default 5s)
+   */
+  public playSweetBreakSound(durationSeconds = 5) {
+    this.playChime();
+    if (durationSeconds >= 3) {
+      setTimeout(() => {
+        this.playChime();
+      }, 2400);
+    }
+  }
+
+  /**
    * Start a gentle, slow continuous chime loop (rings until stopAlarm is called)
    */
   public startContinuousAlarm(pattern: 'timer' | 'checkin' | 'lunch' = 'timer') {
