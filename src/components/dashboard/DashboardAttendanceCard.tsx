@@ -197,14 +197,9 @@ export const DashboardAttendanceCard: React.FC<DashboardAttendanceCardProps> = (
     const currentMins = now.getHours() * 60 + now.getMinutes();
     const [startH, startM] = officeStartTime.split(':').map((v) => parseInt(v, 10) || 0);
     const scheduledStartMins = startH * 60 + startM;
-    const lateThresholdMins = scheduledStartMins + 15;
-    const earlyArrivalThresholdMins = scheduledStartMins - 30;
 
-    if (currentMins > lateThresholdMins) {
+    if (currentMins > scheduledStartMins) {
       return { isSpecial: true, title: 'Late Arrival Reason' };
-    }
-    if (currentMins < earlyArrivalThresholdMins) {
-      return { isSpecial: true, title: 'Early Arrival Reason' };
     }
     return { isSpecial: false, title: '' };
   };

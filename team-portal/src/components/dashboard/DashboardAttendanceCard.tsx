@@ -117,11 +117,18 @@ export const DashboardAttendanceCard: React.FC<DashboardAttendanceCardProps> = (
   const activeBreak = attendance?.breaks?.find((b: Break) => !b.endTime) || null;
   const isOnBreak = !!activeBreak;
 
-  // Auto-refresh attendance when a 30-minute lunch break expires
+  // Auto-refresh attendance at 2:45 PM (Lunch) or 5:20 PM (Tea) when an open break auto-closes
   useEffect(() => {
-    if (!activeBreak || activeBreak.breakType !== 'LUNCH' || !activeBreak.startTime) return;
-    const elapsedMs = Date.now() - new Date(activeBreak.startTime).getTime();
-    const remainingMs = 30 * 60 * 1000 - elapsedMs;
+    if (!activeBreak || !activeBreak.startTime) return;
+    const start = new Date(activeBreak.startTime);
+    const cutoff = new Date(start);
+    if (activeBreak.breakType === 'LUNCH') {
+      cutoff.setHours(14, 45, 0, 0);
+    } else {
+      cutoff.setHours(17, 20, 0, 0);
+    }
+    if (start.getTime() >= cutoff.getTime()) return;
+    const remainingMs = cutoff.getTime() - Date.now();
     if (remainingMs <= 0) {
       onAttendanceChange();
       return;
@@ -133,6 +140,11 @@ export const DashboardAttendanceCard: React.FC<DashboardAttendanceCardProps> = (
   }, [activeBreak?.id, activeBreak?.breakType, activeBreak?.startTime, onAttendanceChange]);
   const hasTakenLunchBreak = attendance?.breaks?.some((b: Break) => b.breakType === 'LUNCH') || false;
   const hasTakenTeaBreak = attendance?.breaks?.some((b: Break) => b.breakType !== 'LUNCH') || false;
+  const currentTotalMins = currentTime.getHours() * 60 + currentTime.getMinutes();
+  const isTeaTimeNow = currentTotalMins >= 17 * 60 && currentTotalMins <= 17 * 60 + 15;
+  const [dashEndH, dashEndM] = officeEndTime.split(':').map((v) => parseInt(v, 10) || 0);
+  const dashScheduledEndMins = dashEndH * 60 + dashEndM;
+  const isAfterShiftEnd = currentTotalMins >= dashScheduledEndMins;
 
   const { setAttendanceActiveState } = useTimer();
   useEffect(() => {
@@ -227,14 +239,9 @@ export const DashboardAttendanceCard: React.FC<DashboardAttendanceCardProps> = (
     const currentMins = now.getHours() * 60 + now.getMinutes();
     const [startH, startM] = officeStartTime.split(':').map((v) => parseInt(v, 10) || 0);
     const scheduledStartMins = startH * 60 + startM;
-    const lateThresholdMins = scheduledStartMins + 15;
-    const earlyArrivalThresholdMins = scheduledStartMins - 30;
 
-    if (currentMins > lateThresholdMins) {
+    if (currentMins > scheduledStartMins) {
       return { isSpecial: true, title: 'Late Arrival Reason' };
-    }
-    if (currentMins < earlyArrivalThresholdMins) {
-      return { isSpecial: true, title: 'Early Arrival Reason' };
     }
     return { isSpecial: false, title: '' };
   };
@@ -286,9 +293,10 @@ export const DashboardAttendanceCard: React.FC<DashboardAttendanceCardProps> = (
     setActionError(null);
     setEarlyReason('');
     setTomorrowTask('');
-    const status = checkClockOutStatus();
-    if (status.isSpecial) {
-      setClockOutReasonTitle(status.title);
+    const now = new Date();
+    const nowMins = now.getHours() * 60 + now.getMinutes();
+    if (nowMins > dashScheduledEndMins) {
+      setClockOutReasonTitle('Late Clock-Out Reason');
       setShowEarlyClockOutModal(true);
     } else {
       setPendingClockOutPayload({});
@@ -627,29 +635,37 @@ export const DashboardAttendanceCard: React.FC<DashboardAttendanceCardProps> = (
                     <Moon className="h-3.5 w-3.5 text-[#BA954F]" />
                     <span>Overtime / Work From Home</span>
                   </div>
-                  <span className="text-[10px] text-neutral-500 font-medium">Extra hours</span>
+                  <span className="text-[10px] text-neutral-500 font-medium">After {officeEndTime}</span>
                 </div>
-                <p className="text-[11px] text-neutral-600 leading-normal">
-                  Ghar se extra kaam kar rahe hain? Live overtime timer start karein ya completed hours log karein:
-                </p>
-                <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setShowStartOvertimeModal(true)}
-                    className="btn-gold-primary px-3 py-1.5 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer shadow-xs flex-1 justify-center"
-                  >
-                    <Play className="h-3 w-3 fill-current" />
-                    <span>Start Overtime Timer</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowManualOvertimeModal(true)}
-                    className="btn-gold-secondary px-3 py-1.5 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer flex-1 justify-center"
-                  >
-                    <PlusCircle className="h-3 w-3" />
-                    <span>Log Past Hours</span>
-                  </button>
-                </div>
+                {isAfterShiftEnd ? (
+                  <>
+                    <p className="text-[11px] text-neutral-600 leading-normal">
+                      Ghar se extra kaam kar rahe hain? Live overtime timer start karein ya completed hours log karein:
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setShowStartOvertimeModal(true)}
+                        className="btn-gold-primary px-3 py-1.5 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer shadow-xs flex-1 justify-center"
+                      >
+                        <Play className="h-3 w-3 fill-current" />
+                        <span>Start Overtime Timer</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowManualOvertimeModal(true)}
+                        className="btn-gold-secondary px-3 py-1.5 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer flex-1 justify-center"
+                      >
+                        <PlusCircle className="h-3 w-3" />
+                        <span>Log Past Hours</span>
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 font-medium">
+                    Overtime sirf aapke allocated shift end time (<strong>{officeEndTime}</strong>) ke baad hi start ho sakta hai.
+                  </p>
+                )}
               </div>
 
               {/* Display Today's Overtime Sessions if any */}
@@ -704,11 +720,12 @@ export const DashboardAttendanceCard: React.FC<DashboardAttendanceCardProps> = (
               <button
                 type="button"
                 onClick={() => handleStartBreak('REGULAR')}
-                disabled={isProcessing || hasTakenTeaBreak}
+                disabled={isProcessing || hasTakenTeaBreak || !isTeaTimeNow}
+                title={!isTeaTimeNow && !hasTakenTeaBreak ? 'Tea Break is available between 5:00 PM and 5:15 PM' : undefined}
                 className="py-2.5 px-3 bg-white hover:bg-[#FAF8F4] text-[#8F6918] border border-[#D8C6AD] font-semibold text-xs rounded-xl transition-all inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Coffee className="h-3 w-3" />
-                <span>{hasTakenTeaBreak ? 'Tea Taken' : isProcessing ? 'Starting...' : 'Tea Break'}</span>
+                <span>{hasTakenTeaBreak ? 'Tea Taken' : !isTeaTimeNow ? 'Tea (5:00–5:15)' : isProcessing ? 'Starting...' : 'Tea Break'}</span>
               </button>
             </div>
             <button
@@ -1101,21 +1118,16 @@ export const DashboardAttendanceCard: React.FC<DashboardAttendanceCardProps> = (
             setShowEodModalAfterClockOut(false);
           }
         }}
-        onSuccess={async () => {
+        onSuccess={async (eodSummaryNote?: string) => {
           if (pendingClockOutPayload) {
-            try {
-              await api.clockOut(pendingClockOutPayload);
-              setPendingClockOutPayload(null);
-            } catch (err: any) {
-              const msg = err?.message || '';
-              if (msg.toLowerCase().includes('before your regular working time') || msg.toLowerCase().includes('provide a reason')) {
-                setShowEodModalAfterClockOut(false);
-                setClockOutReasonTitle('Early Clock-Out Reason');
-                setShowEarlyClockOutModal(true);
-                return;
-              }
-              throw err;
-            }
+            const note = (eodSummaryNote || '').trim();
+            const isEarly = checkClockOutStatus().isEarly;
+            await api.clockOut({
+              ...pendingClockOutPayload,
+              earlyClockOutReason: isEarly ? (pendingClockOutPayload.earlyClockOutReason || note || 'Early Clock-Out') : undefined,
+              clockOutReason: pendingClockOutPayload.clockOutReason || note || undefined,
+            });
+            setPendingClockOutPayload(null);
           }
           setShowEodModalAfterClockOut(false);
           onAttendanceChange();
